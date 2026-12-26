@@ -131,6 +131,33 @@ export function invoiceDateFor(period: Period, timing: string | null | undefined
   return addDaysISO(period.start, -Math.max(0, Number(leadDays) || 0));
 }
 
+// ---------- Fakturerade perioder ----------
+
+export type InvoicedRange = { period_start: string | null; period_end: string | null };
+
+// Fakturan som täcker perioden som börjar på `periodStart`: en period räknas
+// som fakturerad när någon av planens fakturor har en leveransperiod som
+// omfattar periodens första dag. En samlingsfaktura för jun–sep täcker därmed
+// alla fyra månaderna, inte bara den första.
+export function invoiceCovering<T extends InvoicedRange>(invoices: T[], periodStart: string): T | undefined {
+  return invoices.find(
+    (i) => !!i.period_start && i.period_start <= periodStart && periodStart <= (i.period_end ?? i.period_start),
+  );
+}
+
+// Följer perioderna direkt på varandra (sorterade efter start)? En faktura har
+// en enda leveransperiod, så en samlingsfaktura kan inte ha luckor.
+export function periodsInSequence(periods: Period[]): boolean {
+  return periods.every((p, i) => i === 0 || p.start === addDaysISO(periods[i - 1].end, 1));
+}
+
+// Planens rader för `count` perioder på samma faktura: antalet × count
+// (1 mån → 4 mån), à-pris och rabatt oförändrade.
+export function combineLines(lines: InvoiceLine[], count: number): InvoiceLine[] {
+  if (count === 1) return lines;
+  return lines.map((l) => ({ ...l, quantity: Math.round(l.quantity * count * 1000) / 1000 }));
+}
+
 // ---------- Planer ----------
 
 export type RecurringPlan = {
