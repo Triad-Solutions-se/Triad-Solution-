@@ -35,7 +35,10 @@ import {
   type RecurringPlan,
   BILLING_TIMINGS,
   FREQUENCIES,
+  combineLines,
   frequencyInfo,
+  invoiceCovering,
+  invoiceDateFor,
   isFrequency,
   linesForPeriod,
   monthList,
@@ -44,11 +47,12 @@ import {
   periodAt,
   periodIndexFrom,
   periodName,
+  periodsInSequence,
   planLines,
   rescaleLines,
   toMonthly,
 } from "@/lib/recurring";
-import { invoiceNextPeriodNow } from "@/lib/recurring-data";
+import { invoiceNextPeriodNow, invoicePeriodsNow } from "@/lib/recurring-data";
 import { customerEconomyHref } from "@/lib/customer";
 import { InvoiceStatusChip } from "../invoices/InvoiceStatusChip";
 
@@ -109,16 +113,19 @@ function clampInt(raw: string, min: number, max: number, fallback: number): numb
 
 // Perioder vars utkast skapas direkt när planen sparas (fakturadatumet har
 // redan passerat), max 24 som i genereringen. Perioder som redan har en
-// faktura hoppas över av det unika indexet och räknas inte.
-function duePeriods(plan: RecurringPlan, today: string, invoiced: Map<string, string>): Period[] {
+// faktura hoppas över av genereringen och räknas inte.
+function duePeriods(plan: RecurringPlan, today: string, isInvoiced: (start: string) => boolean): Period[] {
   const anchor = plan.start_date ?? plan.next_due_date;
   if (!anchor) return [];
   let cursor = plan.next_due_date;
   const due: Period[] = [];
   for (let n = 0; n < 24; n++) {
     const next = nextInvoicePeriod({ ...plan, next_due_date: cursor });
-    if (!next || next.invoiceDate > today) break;
-    if (!invoiced.has(next.period.start)) due.push(next.period);
+    if (!next) break;
+    if (!isInvoiced(next.period.start)) {
+      if (next.invoiceDate > today) break;
+      due.push(next.period);
+    }
     cursor = periodAt(anchor, plan.frequency, next.index + 1).start;
   }
   return due;
@@ -128,14 +135,36 @@ function duePeriods(plan: RecurringPlan, today: string, invoiced: Map<string, st
 function firstUninvoiced(
   plan: RecurringPlan,
   next: NextInvoice | null,
-  invoiced: Map<string, string>,
+  isInvoiced: (start: string) => boolean,
 ): NextInvoice | null {
   const anchor = plan.start_date ?? plan.next_due_date;
   let cur = next;
-  for (let n = 0; cur && anchor && invoiced.has(cur.period.start) && n < 240; n++) {
+  for (let n = 0; cur && anchor && isInvoiced(cur.period.start) && n < 240; n++) {
     cur = nextInvoicePeriod({ ...plan, next_due_date: periodAt(anchor, plan.frequency, cur.index + 1).start });
   }
   return cur;
+}
+
+// Perioderna som kan samlas på en faktura: de ofakturerade från planens start
+// till och med den som pågår eller redan skulle ha fått sitt utkast, plus
+// `ahead` kommande perioder. Högst de 36 senaste.
+function combinablePeriods(
+  plan: RecurringPlan,
+  today: string,
+  isInvoiced: (start: string) => boolean,
+  ahead: number,
+): Period[] {
+  if (!plan.start_date) return [];
+  const periods: Period[] = [];
+  let upcoming = 0;
+  for (let k = 0; k < 600; k++) {
+    const p = periodAt(plan.start_date, plan.frequency, k);
+    if (plan.end_date && p.start > plan.end_date) break;
+    const reached = p.start <= today || invoiceDateFor(p, plan.billing_timing, plan.lead_days) <= today;
+    if (!reached && ++upcoming > ahead) break;
+    if (!isInvoiced(p.start)) periods.push(p);
+  }
+  return periods.slice(-36);
 }
 
 // Perioderna att välja som nästa faktura: från planens start till ett år
@@ -233,7 +262,10 @@ function RecurringPlanModal({
   // Väntande intäkter för perioder som nu faktureras tas bort, så att samma
   // månad inte räknas två gånger.
   const [replaceIncome, setReplaceIncome] = useState(true);
-  const [saving, setSaving] = useState<null | "save" | "invoice" | "delete">(null);
+  // Samlingsfaktura: periodstarter som kryssats i för att hamna på en faktura.
+  const [combine, setCombine] = useState<string[]>([]);
+  const [showUpcoming, setShowUpcoming] = useState(false);
+  const [saving, setSaving] = useState<null | "save" | "invoice" | "combine" | "delete">(null);
   const [error, setError] = useState<string | null>(null);
   // Nya planer fylls i från avtalet/offerten när underlaget väljs (och när
   // ett förvalt underlag har laddats). Redigering rör inte befintliga rader.
@@ -335,12 +367,9 @@ function RecurringPlanModal({
     };
   }, [supabase, initial?.id]);
 
-  // Periodstart → fakturanummer för perioder som planen redan fakturerat.
-  const invoicedStarts = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const inv of planInvoices) if (inv.period_start) m.set(inv.period_start, inv.number);
-    return m;
-  }, [planInvoices]);
+  // Fakturan som redan täcker en period — även en samlingsfaktura för flera.
+  const invoiceFor = (periodStart: string) => invoiceCovering(planInvoices, periodStart);
+  const isInvoiced = (periodStart: string) => !!invoiceFor(periodStart);
 
   const agreement = f.source_ref.startsWith("agreement:")
     ? agreements.find((a) => a.id === f.source_ref.slice("agreement:".length)) ?? null
@@ -419,10 +448,10 @@ function RecurringPlanModal({
     lead_days: leadDays,
   };
   // Vald period (markören) och första perioden från den som inte redan har en
-  // faktura — dit hoppar genereringen, eftersom det unika indexet stoppar dubbletter.
+  // faktura — dit hoppar genereringen, som inte fakturerar en period två gånger.
   const next = mode === "invoice" ? nextInvoicePeriod(draftPlan) : null;
-  const upcoming = firstUninvoiced(draftPlan, next, invoicedStarts);
-  const due = mode === "invoice" && f.active ? duePeriods(draftPlan, today, invoicedStarts) : [];
+  const upcoming = firstUninvoiced(draftPlan, next, isInvoiced);
+  const due = mode === "invoice" && f.active ? duePeriods(draftPlan, today, isInvoiced) : [];
   const choices =
     mode === "invoice" && f.start_date
       ? periodChoices(f.start_date, f.frequency, f.end_date || null, f.next_due_date || f.start_date, today)
@@ -444,18 +473,44 @@ function RecurringPlanModal({
       !planInvoices.some((i) => i.period_start && i.period_start <= r.date! && r.date! <= (i.period_end ?? i.period_start)),
   );
 
-  function choiceLabel(p: Period): string {
-    const invoiceNumber = invoicedStarts.get(p.start);
-    const income = planIncome.filter((r) => r.date && r.date >= p.start && r.date <= p.end);
+  const incomeIn = (p: Period) => planIncome.filter((r) => r.date && r.date >= p.start && r.date <= p.end);
+
+  // "intäkt väntar · pågår" — det som är värt att veta om en period.
+  function periodHints(p: Period): string[] {
+    const invoiceNumber = invoiceFor(p.start)?.number;
+    const income = incomeIn(p);
     return [
-      periodName(p),
       invoiceNumber ? `fakturerad ${invoiceNumber}` : null,
       income.length ? (income.some((r) => r.status === "received") ? "intäkt bekräftad" : "intäkt väntar") : null,
       p.start <= today && today <= p.end ? "pågår" : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    ].filter(Boolean) as string[];
   }
+
+  function choiceLabel(p: Period): string {
+    return [periodName(p), ...periodHints(p)].join(" · ");
+  }
+
+  // Samlingsfaktura: flera perioder i följd på en faktura (bara för en sparad
+  // plan — utkastet skapas direkt, som med "Fakturera nästa period nu").
+  const combinable =
+    mode === "invoice" && isEdit
+      ? combinablePeriods(draftPlan, today, isInvoiced, showUpcoming ? Math.ceil(12 / monthsPer(f.frequency)) : 0)
+      : [];
+  const combined = combinable.filter((p) => combine.includes(p.start));
+  const combinedSpan: Period | null = combined.length
+    ? {
+        start: combined[0].start,
+        end:
+          f.end_date && combined[combined.length - 1].end > f.end_date
+            ? f.end_date
+            : combined[combined.length - 1].end,
+      }
+    : null;
+  const combinedInSequence = periodsInSequence(combined);
+  const combinedTotals = computeInvoiceTotals(combineLines(lines, combined.length), vatRate, f.currency);
+  const combinedIncome = combined.flatMap(incomeIn);
+  const combinedPending = combinedIncome.filter((r) => r.status !== "received");
+  const combinedReceived = combinedIncome.filter((r) => r.status === "received");
 
   function payload() {
     const common = {
@@ -574,6 +629,47 @@ function RecurringPlanModal({
       setError(invErr ?? "Kunde inte skapa fakturan.");
       router.refresh();
       return;
+    }
+    // Ett misslyckat utskick syns i fakturans utskickslogg, dit vi går ändå.
+    if (saved.auto_send) {
+      await fetch(`/admin/api/invoices/${invoiceId}/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to: saved.email_to ?? undefined }),
+      }).catch(() => null);
+    }
+    setSaving(null);
+    router.push(`/admin/invoices/${invoiceId}`);
+    router.refresh();
+  }
+
+  // Skapar en faktura för de ikryssade perioderna. Planen sparas först, så att
+  // fakturan får de rader och villkor som står i formuläret.
+  async function invoiceCombined() {
+    if (combined.length === 0 || !combinedInSequence) return;
+    setSaving("combine");
+    const saved = await persist();
+    if (!saved) {
+      setSaving(null);
+      return;
+    }
+    const { invoiceId, error: invErr } = await invoicePeriodsNow(supabase, saved, combined);
+    if (invErr || !invoiceId) {
+      setSaving(null);
+      setError(invErr ?? "Kunde inte skapa fakturan.");
+      router.refresh();
+      return;
+    }
+    // Fakturan ersätter periodernas väntande intäkter (se replaceIncome).
+    if (replaceIncome && combinedPending.length) {
+      const ids = combinedPending.map((r) => r.id);
+      const { error: delErr } = await supabase.from("income").delete().in("id", ids);
+      if (delErr) {
+        setSaving(null);
+        setError(`Fakturan skapades (se Fakturor), men de väntande intäkterna kunde inte tas bort: ${delErr.message}`);
+        router.refresh();
+        return;
+      }
     }
     // Ett misslyckat utskick syns i fakturans utskickslogg, dit vi går ändå.
     if (saved.auto_send) {
@@ -873,6 +969,127 @@ function RecurringPlanModal({
               </div>
             )}
 
+            {isEdit && combinable.length === 0 && !showUpcoming && (
+              <button
+                type="button"
+                onClick={() => setShowUpcoming(true)}
+                className="block text-[11px] text-teal-300 hover:text-teal-200"
+              >
+                Fakturera flera kommande perioder på en faktura
+              </button>
+            )}
+            {isEdit && (combinable.length > 0 || showUpcoming) && (
+              <div className="rounded-btn border border-white/10 bg-black/20 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                    Flera perioder på en faktura
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowUpcoming((v) => !v)}
+                    className="text-[11px] text-teal-300 hover:text-teal-200"
+                  >
+                    {showUpcoming ? "Dölj kommande perioder" : "Visa kommande perioder"}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[var(--muted)]">
+                  Kryssa i de perioder som ska faktureras tillsammans — t.ex. månader som inte har fakturerats — så
+                  blir de en faktura i stället för en per period.
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {combinable.map((p) => {
+                    const checked = combine.includes(p.start);
+                    const hints = periodHints(p);
+                    if (p.start > today) hints.push("kommande");
+                    return (
+                      <label
+                        key={p.start}
+                        className={`inline-flex items-center gap-1.5 rounded-btn border px-2 py-1 text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? "border-teal-400/50 bg-teal-400/10 text-white"
+                            : "border-white/10 text-[var(--muted)] hover:bg-white/5"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setCombine((c) => (e.target.checked ? [...c, p.start] : c.filter((x) => x !== p.start)))
+                          }
+                          className="accent-teal-500"
+                        />
+                        <span>{periodName(p)}</span>
+                        {hints.length > 0 && <span className="text-[10px] opacity-70">{hints.join(" · ")}</span>}
+                      </label>
+                    );
+                  })}
+                  {combinable.length === 0 && (
+                    <span className="text-xs text-[var(--muted)]">Inga ofakturerade perioder.</span>
+                  )}
+                </div>
+                {combinedSpan && (
+                  <div className="space-y-2 border-t border-white/10 pt-2 text-xs">
+                    {combinedInSequence ? (
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="text-[var(--muted)]">
+                          {combined.length === 1 ? "1 period" : `${combined.length} perioder`} ·{" "}
+                          {periodName(combinedSpan)}
+                        </span>
+                        <span className="font-mono">
+                          {fmtAmount(combinedTotals.net)} exkl. moms ·{" "}
+                          <span className="text-white">
+                            {fmtAmount(combinedTotals.toPay)} {f.currency}
+                          </span>{" "}
+                          att betala
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-amber-300">
+                        Perioderna måste följa direkt på varandra — fakturan får en sammanhängande leveransperiod.
+                        Kryssa i perioderna emellan, eller gör en faktura per sammanhängande del.
+                      </div>
+                    )}
+                    {combinedPending.length > 0 && (
+                      <label className="flex items-start gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={replaceIncome}
+                          onChange={(e) => setReplaceIncome(e.target.checked)}
+                          className="accent-teal-500 mt-0.5"
+                        />
+                        <span>
+                          {combinedPending.length === 1
+                            ? `Ta bort den väntande intäkten för ${monthList(combinedPending.map((r) => r.date!))} — fakturan ersätter den, så att perioden inte räknas två gånger.`
+                            : `Ta bort de ${combinedPending.length} väntande intäkterna för ${monthList(combinedPending.map((r) => r.date!))} — fakturan ersätter dem, så att perioderna inte räknas två gånger.`}
+                        </span>
+                      </label>
+                    )}
+                    {combinedReceived.length > 0 && (
+                      <div className="text-amber-300">
+                        {monthList(combinedReceived.map((r) => r.date!))} har redan en bekräftad intäkt. Har kunden
+                        redan betalat den perioden, kryssa ur den.
+                      </div>
+                    )}
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={invoiceCombined}
+                        disabled={!!saving || !combinedInSequence}
+                        className="rounded-btn bg-teal-500 hover:bg-teal-400 text-fixed-white px-3 py-2 text-xs font-semibold flex items-center gap-2 disabled:opacity-50 transition-colors"
+                      >
+                        <Receipt size={13} />
+                        {saving === "combine"
+                          ? "Skapar…"
+                          : `${f.auto_send ? "Skapa och mejla" : "Skapa"} en faktura för ${
+                              combined.length === 1 ? "1 period" : `${combined.length} perioder`
+                            }`}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="rounded-btn border border-white/10 bg-black/20 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] uppercase tracking-wider text-[var(--muted)]">
@@ -1057,7 +1274,7 @@ function RecurringPlanModal({
                   {due.length} fakturautkast skapas direkt när du sparar (
                   {periodName({ start: due[0].start, end: due[due.length - 1].end })})
                   {f.auto_send ? " och mejlas till kunden vid nästa dagliga körning" : ""}. Ska inte alla faktureras,
-                  välj en senare period ovan.
+                  välj en senare period ovan — eller samla dem på en faktura under Flera perioder på en faktura.
                 </div>
               )}
             </div>
