@@ -7,7 +7,7 @@ import { loadQueue } from "@/lib/accounting/data";
 import { AGE_BUCKETS, ageBucket, balances } from "@/lib/accounting/reports";
 import { fmtDate } from "@/lib/date";
 import { isOutstanding } from "@/lib/invoice";
-import { FinanceStat, Section } from "../../finance/FinanceBlocks";
+import { FinanceStat, Section } from "@/components/FinanceBlocks";
 import { NotReady } from "../NotReady";
 
 export const dynamic = "force-dynamic";
@@ -179,7 +179,7 @@ export default async function ReceivablesPage() {
         </Section>
       )}
 
-      <Section title="Leverantörsskulder" hint="Räkningar under Betalningar på Ekonomi som inte är betalda.">
+      <Section title="Leverantörsskulder" hint="Obetalda leverantörsfakturor under Ekonomi → Kostnader.">
         <Reconcile label="2440" ledger={ledgerPayables} register={totalUnpaid} waiting={payableQueue} />
         <table className="w-full min-w-[480px] text-sm">
           <thead className="bg-white/[0.03] text-left text-xs uppercase tracking-wider text-[var(--muted)]">
@@ -209,7 +209,7 @@ export default async function ReceivablesPage() {
       </Section>
 
       {pendingExpenses.length > 0 && (
-        <Section title="Utlägg att återbetala" hint="Registrerade under Utlägg på Ekonomi.">
+        <Section title="Utlägg att återbetala" hint="Registrerade under Ekonomi → Kostnader.">
           <table className="w-full min-w-[480px] text-sm">
             <tbody className="divide-y divide-white/5">
               {pendingExpenses.map((e) => (

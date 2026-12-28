@@ -4,7 +4,7 @@ import { isBalanceAccount, money, ore } from "@/lib/accounting/core";
 import { loadAccounts, loadFiscalYears, loadLedger, loadSettings, selectFiscalYear } from "@/lib/accounting/data";
 import { fmtDate } from "@/lib/date";
 import { todayISO } from "@/lib/invoice";
-import { Section } from "../../finance/FinanceBlocks";
+import { Section } from "@/components/FinanceBlocks";
 import { NotReady } from "../NotReady";
 import { FiscalYearSelect } from "../parts";
 

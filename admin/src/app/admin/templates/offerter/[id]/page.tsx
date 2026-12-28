@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { ChevronLeft } from "lucide-react";
 import { OfferEditor } from "./OfferEditor";
 import { LINKED_INVOICE_SELECT, LinkedInvoices } from "../../../invoices/LinkedInvoices";
-import { LinkedRecurring } from "../../../finance/RecurringIncomeSection";
+import { LinkedRecurring } from "../../../invoices/recurring/RecurringPlans";
 import { NewAgreementButton } from "../../avtal/NewAgreementButton";
 import { Chip } from "@/components/Chip";
 import { fmtDate } from "@/lib/date";

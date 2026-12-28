@@ -331,7 +331,7 @@ export function ApprovalQueue({
                     Underlag
                   </a>
                 ) : p.needsReceipt ? (
-                  <Link href="/admin/finance" className="text-xs text-amber-300 hover:text-amber-200">
+                  <Link href="/admin/finance/costs" className="text-xs text-amber-300 hover:text-amber-200">
                     Kvitto saknas
                   </Link>
                 ) : null}

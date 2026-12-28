@@ -5,7 +5,7 @@ import { loadAccounts, loadFiscalYears, loadLedger, loadSettings, selectFiscalYe
 import { money } from "@/lib/accounting/core";
 import { todayISO } from "@/lib/invoice";
 import { fmtDate } from "@/lib/date";
-import { Section } from "../../finance/FinanceBlocks";
+import { Section } from "@/components/FinanceBlocks";
 import { NotReady } from "../NotReady";
 import { FiscalYearSelect } from "../parts";
 import { NewEntryButton } from "./NewEntryButton";

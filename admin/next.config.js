@@ -8,7 +8,11 @@ const nextConfig = {
     "/api/cron/**/*": ["./public/logos/document-logo.png"],
   },
   async redirects() {
-    return [{ source: '/', destination: '/admin', permanent: false }];
+    return [
+      { source: '/', destination: '/admin', permanent: false },
+      // Kundsidan flyttade från Ekonomi till Fakturering.
+      { source: '/admin/finance/customers/:id', destination: '/admin/invoices/customers/:id', permanent: false },
+    ];
   },
 };
 module.exports = nextConfig;
