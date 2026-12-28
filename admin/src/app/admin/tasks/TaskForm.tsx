@@ -58,12 +58,13 @@ export function TaskFormModal({
     (async () => {
       const [{ data: p }, { data: pr }] = await Promise.all([
         supabase.from("profiles").select("id,display_name").order("display_name"),
-        supabase.from("projects").select("id,name").order("name"),
+        supabase.from("projects").select("id,name,archived_at").order("name"),
       ]);
       setProfiles((p ?? []) as Profile[]);
-      setProjects((pr ?? []) as Project[]);
+      // Archived projects can't be picked, but a task keeps the one it already has.
+      setProjects((pr ?? []).filter((x) => !x.archived_at || x.id === initial?.project_id) as Project[]);
     })();
-  }, [supabase]);
+  }, [supabase, initial?.project_id]);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();

@@ -43,16 +43,17 @@ export default async function ProjectsPage({
   searchParams: Promise<{ sort?: string; tab?: string }>;
 }) {
   const sp = await searchParams;
-  const tab: ProjectsTab = sp.tab === "ideas" ? "ideas" : "projects";
+  const tab: ProjectsTab = sp.tab === "ideas" || sp.tab === "archived" ? sp.tab : "projects";
   const defaultSort = tab === "ideas" ? "created_desc" : "status";
   const sort = sp.sort ?? defaultSort;
 
   const supabase = await createClient();
 
   // Fetch counts for tab badges (cheap row counts).
-  const [ideaCountRes, projectCountRes] = await Promise.all([
-    supabase.from("projects").select("id", { count: "exact", head: true }).eq("status", "idea"),
-    supabase.from("projects").select("id", { count: "exact", head: true }).neq("status", "idea"),
+  const [ideaCountRes, projectCountRes, archivedCountRes] = await Promise.all([
+    supabase.from("projects").select("id", { count: "exact", head: true }).is("archived_at", null).eq("status", "idea"),
+    supabase.from("projects").select("id", { count: "exact", head: true }).is("archived_at", null).neq("status", "idea"),
+    supabase.from("projects").select("id", { count: "exact", head: true }).not("archived_at", "is", null),
   ]);
 
   let q = supabase
@@ -61,8 +62,9 @@ export default async function ProjectsPage({
       "id,name,status,priority,summary,start_date,end_date,created_at,owner:profiles(display_name),customer:customers(name),tasks(status)",
     );
 
-  if (tab === "ideas") q = q.eq("status", "idea");
-  else q = q.neq("status", "idea");
+  if (tab === "archived") q = q.not("archived_at", "is", null);
+  else if (tab === "ideas") q = q.is("archived_at", null).eq("status", "idea");
+  else q = q.is("archived_at", null).neq("status", "idea");
 
   if (sort === "priority") q = q.order("priority", { ascending: false });
   else if (sort === "name") q = q.order("name", { ascending: true });
@@ -76,9 +78,11 @@ export default async function ProjectsPage({
   const counts = {
     projects: projectCountRes.count ?? 0,
     ideas: ideaCountRes.count ?? 0,
+    archived: archivedCountRes.count ?? 0,
   };
 
   const isIdeaTab = tab === "ideas";
+  const isArchiveTab = tab === "archived";
 
   return (
     <>
@@ -87,7 +91,9 @@ export default async function ProjectsPage({
         subtitle={
           isIdeaTab
             ? "Idébank — samla projektidéer innan de blir riktiga projekt."
-            : "Pågående arbete — framsteg beräknas automatiskt från uppgifter."
+            : isArchiveTab
+              ? "Arkiverade projekt — öppna ett projekt för att återställa eller radera det."
+              : "Pågående arbete — framsteg beräknas automatiskt från uppgifter."
         }
         right={
           <div className="flex items-center gap-3">
@@ -95,18 +101,18 @@ export default async function ProjectsPage({
               options={isIdeaTab ? IDEA_SORTS : SORTS}
               defaultValue={defaultSort}
             />
-            <NewProjectButton mode={isIdeaTab ? "idea" : "project"} />
+            {!isArchiveTab && <NewProjectButton mode={isIdeaTab ? "idea" : "project"} />}
           </div>
         }
       />
       <ProjectsTabs active={tab} counts={counts} />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {projects.map((p) =>
-          isIdeaTab ? <IdeaCard key={p.id} project={p} /> : <ProjectCard key={p.id} project={p} />,
+          p.status === "idea" ? <IdeaCard key={p.id} project={p} /> : <ProjectCard key={p.id} project={p} />,
         )}
         {!projects.length && (
           <div className="col-span-full glass rounded-card p-10 text-center text-sm text-[var(--muted)]">
-            {isIdeaTab ? "Inga idéer än — lägg till din första idé." : "Inga projekt än."}
+            {isIdeaTab ? "Inga idéer än — lägg till din första idé." : isArchiveTab ? "Inga arkiverade projekt." : "Inga projekt än."}
           </div>
         )}
       </div>

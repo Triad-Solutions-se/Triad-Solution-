@@ -22,6 +22,7 @@ type TimerContextValue = {
   busy: boolean;
   start: (project: { id: string; name: string }) => Promise<void>;
   stop: () => Promise<void>;
+  refresh: () => Promise<void>;
 };
 
 const TimerContext = createContext<TimerContextValue | null>(null);
@@ -108,8 +109,8 @@ export function TimerProvider({ children }: { children: React.ReactNode }) {
   }, [supabase, router, sync]);
 
   const value = useMemo(
-    () => ({ ready, userId, running, busy, start, stop }),
-    [ready, userId, running, busy, start, stop],
+    () => ({ ready, userId, running, busy, start, stop, refresh: sync }),
+    [ready, userId, running, busy, start, stop, sync],
   );
 
   return <TimerContext.Provider value={value}>{children}</TimerContext.Provider>;

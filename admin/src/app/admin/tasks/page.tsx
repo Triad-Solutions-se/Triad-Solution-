@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { activeProjectTasksFilter } from "@/lib/projects";
 import { PageHeader } from "@/components/PageHeader";
 import { SortSelect } from "@/components/SortSelect";
 import { NewTaskButton } from "./NewTaskButton";
@@ -29,7 +30,8 @@ export default async function TasksPage({
     .from("tasks")
     .select(
       "id,title,description,status,priority,start_at,due_at,created_at,estimate_hours,assignee_ids,project:projects(id,name)",
-    );
+    )
+    .or(await activeProjectTasksFilter(supabase));
 
   if (sort === "due_desc") q = q.order("due_at", { ascending: false, nullsFirst: false });
   else if (sort === "priority") q = q.order("priority", { ascending: false }).order("due_at", { ascending: true, nullsFirst: false });

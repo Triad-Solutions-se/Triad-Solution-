@@ -1,11 +1,12 @@
 import Link from "next/link";
 
-export type ProjectsTab = "projects" | "ideas";
+export type ProjectsTab = "projects" | "ideas" | "archived";
 
-export function ProjectsTabs({ active, counts }: { active: ProjectsTab; counts: { projects: number; ideas: number } }) {
+export function ProjectsTabs({ active, counts }: { active: ProjectsTab; counts: Record<ProjectsTab, number> }) {
   const tabs: { value: ProjectsTab; label: string; href: string; count: number }[] = [
     { value: "projects", label: "Projekt", href: "/admin/projects", count: counts.projects },
     { value: "ideas", label: "Idébank", href: "/admin/projects?tab=ideas", count: counts.ideas },
+    { value: "archived", label: "Arkiv", href: "/admin/projects?tab=archived", count: counts.archived },
   ];
 
   return (
