@@ -1,5 +1,5 @@
 // Kunder — delad logik för kundlistan, Ekonomi-sidans intäkter per kund och
-// kundsidan under Ekonomi: status och ekonomisk sammanställning per kund.
+// kundsidan under Fakturering: status och ekonomisk sammanställning per kund.
 // Ren fil (inga server-beroenden) så den kan importeras överallt.
 
 import { effectiveStatus, isOutstanding, todayISO } from "./invoice";
@@ -20,9 +20,9 @@ export function customerStatus(s: string | null | undefined): { label: string; t
 
 // ---------- Ekonomi per kund ----------
 
-// Kundsidan under Ekonomi: kunduppgifter, planer, fakturor och intäkter.
+// Kundsidan under Fakturering: kunduppgifter, planer, fakturor och intäkter.
 export function customerEconomyHref(id: string): string {
-  return `/admin/finance/customers/${id}`;
+  return `/admin/invoices/customers/${id}`;
 }
 
 type Amount = number | string | null | undefined;

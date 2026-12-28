@@ -1,8 +1,7 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { PageHeader } from "@/components/PageHeader";
 import { Chip } from "@/components/Chip";
-import { ArrowLeft } from "lucide-react";
+import { FinanceHeader } from "../FinanceHeader";
 import { UploadFileButton } from "./UploadFileButton";
 import { DeleteFileButton } from "./DeleteFileButton";
 
@@ -95,22 +94,7 @@ export default async function FinanceFilesPage({
 
   return (
     <>
-      <PageHeader
-        title="Månadsarkiv"
-        subtitle="Fakturor och kvitton sorterade efter månad. Kvitton som bifogats banktransaktioner på Ekonomi kommer med automatiskt."
-        right={
-          <div className="flex items-center gap-2">
-            <Link
-              href="/admin/finance"
-              className="rounded-btn border border-white/10 hover:bg-white/5 px-3 py-2 text-sm font-medium flex items-center gap-2"
-            >
-              <ArrowLeft size={16} />
-              Tillbaka
-            </Link>
-            <UploadFileButton defaultYear={selectedYear} />
-          </div>
-        }
-      />
+      <FinanceHeader right={<UploadFileButton defaultYear={selectedYear} />} />
 
       <div className="mb-6 flex flex-wrap gap-2">
         {[...new Set([currentYear, ...yearsAvailable])]
@@ -184,7 +168,7 @@ export default async function FinanceFilesPage({
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium truncate">{f.description}</div>
                       <div className="mt-1 flex items-center gap-2 text-xs text-[var(--muted)]">
-                        {/* Tas bort på transaktionen under Ekonomi, inte här. */}
+                        {/* Tas bort på transaktionen under Transaktioner, inte här. */}
                         <Chip tone="teal">Bank</Chip>
                         <span className="font-mono">{money(f.amount, f.currency)}</span>
                       </div>

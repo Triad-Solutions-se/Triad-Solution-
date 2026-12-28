@@ -26,6 +26,7 @@ export function BankTransactionsTable({
   accounts,
   matches = {},
   receipts = false,
+  emptyText = "Inga transaktioner från banken än.",
 }: {
   rows: BankTransaction[];
   accounts: { id: string; name: string; color: string | null }[];
@@ -33,12 +34,13 @@ export function BankTransactionsTable({
   matches?: Record<string, TxMatchInfo>;
   /** Visa kvittokolumnen (migration 0041 är körd). */
   receipts?: boolean;
+  emptyText?: string;
 }) {
   const showAccount = new Set(rows.map((r) => r.bank_account_id)).size > 1;
   const columns = 3 + (showAccount ? 1 : 0) + (receipts ? 1 : 0);
   return (
     <table className={`w-full text-sm ${receipts ? "min-w-[640px]" : "min-w-[540px]"}`}>
-      <thead className="bg-white/[0.03] text-left text-[var(--muted)] text-xs uppercase tracking-wider">
+      <thead className="bg-white/[0.03] text-left text-[var(--muted)] text-xs [&_th]:font-medium">
         <tr>
           <th className="p-3">Datum</th>
           {showAccount && <th className="p-3">Konto</th>}
@@ -103,7 +105,7 @@ export function BankTransactionsTable({
         {!rows.length && (
           <tr>
             <td colSpan={columns} className="p-8 text-center text-sm text-[var(--muted)]">
-              Inga transaktioner från banken än.
+              {emptyText}
             </td>
           </tr>
         )}

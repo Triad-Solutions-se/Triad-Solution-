@@ -6,7 +6,7 @@ import { loadQueue } from "@/lib/accounting/data";
 import { VAT_BOXES, vatReport } from "@/lib/accounting/reports";
 import { money } from "@/lib/accounting/core";
 import { fmtDate } from "@/lib/date";
-import { FinanceStat, Section } from "../../finance/FinanceBlocks";
+import { FinanceStat, Section } from "@/components/FinanceBlocks";
 import { NotReady } from "../NotReady";
 import { VatCloseButton } from "./VatCloseButton";
 

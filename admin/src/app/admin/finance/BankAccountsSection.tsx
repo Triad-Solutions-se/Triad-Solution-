@@ -314,11 +314,8 @@ export function BankAccountsGrid({
                 >
                   {SEK(shown)}
                 </div>
-                {a.bankBalance !== null && (
-                  <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                    Beräknat i portalen: <span className="font-mono">{SEK(a.currentBalance)}</span>
-                  </div>
-                )}
+                {/* In/ut räknas på portalens poster — bara meningsfullt utan bankkoppling. */}
+                {a.bankBalance === null && (
                 <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-[var(--muted)]">
                   <span>
                     In:{" "}
@@ -329,6 +326,7 @@ export function BankAccountsGrid({
                     <span className="text-rose-300 font-mono">{SEK(a.outflow)}</span>
                   </span>
                 </div>
+                )}
               </div>
             </button>
           );

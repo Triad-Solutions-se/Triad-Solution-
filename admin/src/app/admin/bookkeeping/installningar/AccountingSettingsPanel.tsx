@@ -9,7 +9,7 @@ import { fiscalYearLabel, type FiscalYear } from "@/lib/accounting/periods";
 import type { AccountingRule } from "@/lib/accounting/rules";
 import type { AccountingSettings } from "@/lib/accounting/data";
 import { fmtDateTime } from "@/lib/date";
-import { Section } from "../../finance/FinanceBlocks";
+import { Section } from "@/components/FinanceBlocks";
 import { NEW_BUTTON_CLS } from "../../finance/button-styles";
 import { AccountSelect, postJson } from "../parts";
 

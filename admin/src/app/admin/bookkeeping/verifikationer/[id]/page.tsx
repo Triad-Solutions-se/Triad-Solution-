@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { Chip } from "@/components/Chip";
 import { money } from "@/lib/accounting/core";
 import { fmtDate, fmtDateTime } from "@/lib/date";
-import { Section } from "../../../finance/FinanceBlocks";
+import { Section } from "@/components/FinanceBlocks";
 import { ReverseButton } from "./ReverseButton";
 
 export const dynamic = "force-dynamic";
@@ -42,7 +42,7 @@ export default async function EntryPage({ params }: { params: Promise<{ id: stri
   }
   if (sourceType === "bank") {
     const { data: tx } = await supabase.from("bank_transactions").select("receipt_path").eq("id", sourceId).maybeSingle();
-    underlag.push({ label: "Banktransaktioner", href: "/admin/finance" });
+    underlag.push({ label: "Banktransaktioner", href: "/admin/finance/transactions" });
     if (tx?.receipt_path) underlag.push({ label: "Kvitto", href: fileHref(tx.receipt_path) });
   }
   if (sourceType === "payment" || sourceType === "payment-paid") {

@@ -6,7 +6,7 @@ import { loadAccounts, loadFiscalYears, loadLedger, loadSettings, selectFiscalYe
 import { fiscalYearLabel } from "@/lib/accounting/periods";
 import { type ReportRow, balanceSheet, balances, incomeStatement, resultOf } from "@/lib/accounting/reports";
 import { todayISO } from "@/lib/invoice";
-import { Section } from "../../finance/FinanceBlocks";
+import { Section } from "@/components/FinanceBlocks";
 import { NEW_BUTTON_CLS } from "../../finance/button-styles";
 import { NotReady } from "../NotReady";
 import { FiscalYearSelect } from "../parts";

@@ -336,7 +336,7 @@ export function buildQueue(input: QueueInput): QueueResult {
       reason: fill.reason,
       needsReceipt: !p.invoice_path,
       receiptPath: p.invoice_path,
-      href: "/admin/finance",
+      href: "/admin/finance/costs",
     });
 
     const paidAt = isoDay(p.paid_at);
@@ -352,7 +352,7 @@ export function buildQueue(input: QueueInput): QueueResult {
         mode: "fixed",
         confidence: "certain",
         reason: "Markerad som betald",
-        href: "/admin/finance",
+        href: "/admin/finance/costs",
       });
     }
   }
@@ -395,7 +395,7 @@ export function buildQueue(input: QueueInput): QueueResult {
       warnings,
       needsReceipt: !e.receipt_url,
       receiptPath: e.receipt_url,
-      href: "/admin/finance",
+      href: "/admin/finance/costs",
     });
 
     if (!company && reimbursed && !coveredByBank(date, e.bank_account_id)) {
@@ -410,7 +410,7 @@ export function buildQueue(input: QueueInput): QueueResult {
         mode: "fixed",
         confidence: "certain",
         reason: "Markerat som återbetalt",
-        href: "/admin/finance",
+        href: "/admin/finance/costs",
       });
     }
   }
@@ -438,7 +438,7 @@ export function buildQueue(input: QueueInput): QueueResult {
       vat: "se25",
       confidence: "guess",
       reason: "Registrerad intäkt utan faktura: kontrollera konto och moms",
-      href: "/admin/finance",
+      href: "/admin/invoices/customers",
     });
   }
 
@@ -493,7 +493,7 @@ export function buildQueue(input: QueueInput): QueueResult {
       receiptPath: tx.receipt_path ?? null,
       needsReceipt: !incoming && !tx.receipt_path,
       warnings,
-      href: "/admin/finance",
+      href: "/admin/finance/transactions",
     };
     const describe = (prefix: string, extra?: string | null) =>
       `${prefix} ${title}${extra && extra !== title ? ` ${extra}` : ""}`.trim();

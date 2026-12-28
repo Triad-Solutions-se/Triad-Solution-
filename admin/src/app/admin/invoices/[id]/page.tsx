@@ -72,7 +72,7 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
           href="/admin/invoices"
           className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-white"
         >
-          <ChevronLeft size={14} /> Tillbaka till Fakturor
+          <ChevronLeft size={14} /> Alla fakturor
         </Link>
       </div>
       {/* key: duplicera/kreditera navigerar till en ny faktura — editorn måste

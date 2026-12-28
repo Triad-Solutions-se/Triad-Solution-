@@ -5,7 +5,7 @@ import { ChevronLeft } from "lucide-react";
 import { AgreementEditor } from "./AgreementEditor";
 import { LINKED_INVOICE_SELECT, LinkedInvoices } from "../../../invoices/LinkedInvoices";
 import { agreementGaps } from "../../../api/agreements/[id]/agreement-data";
-import { LinkedRecurring } from "../../../finance/RecurringIncomeSection";
+import { LinkedRecurring } from "../../../invoices/recurring/RecurringPlans";
 import { materializeRecurring } from "@/lib/recurring-data";
 import type { RecurringPlan } from "@/lib/recurring";
 

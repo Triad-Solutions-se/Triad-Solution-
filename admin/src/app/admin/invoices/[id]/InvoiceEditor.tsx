@@ -3,7 +3,9 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { Chip } from "@/components/Chip";
+import { ActionMenu, type MenuAction } from "@/components/ActionMenu";
+import { InvoiceStatusChip } from "../InvoiceStatusChip";
+import { customerEconomyHref } from "@/lib/customer";
 import { DateInput } from "@/components/DateInput";
 import { fmtDate } from "@/lib/date";
 import type { CompanyInfo } from "@/lib/company";
@@ -11,6 +13,7 @@ import { frequencyInfo } from "@/lib/recurring";
 import {
   AlertTriangle,
   Ban,
+  CalendarClock,
   CheckCircle2,
   Copy,
   Download,
@@ -31,12 +34,10 @@ import {
   type InvoiceLine,
   type InvoiceRecord,
   type InvoiceSettings,
-  INVOICE_STATUS,
   INVOICE_UNITS,
   addDaysISO,
   computeInvoiceTotals,
   creditLines,
-  effectiveStatus,
   fmtAmount,
   formatBankgiro,
   isInvoiceStatus,
@@ -159,7 +160,6 @@ export function InvoiceEditor({
   const [payBank, setPayBank] = useState(
     invoice.bank_account_id ?? (bankAccounts.length === 1 ? bankAccounts[0].id : ""),
   );
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -167,8 +167,9 @@ export function InvoiceEditor({
   const vatRate = f.vat_rate.trim() === "" ? 25 : Math.max(0, Math.min(100, Number(f.vat_rate) || 0));
   const dueDate = isCredit ? "" : addDaysISO(f.issued_at, terms);
   const totals = computeInvoiceTotals(lines, vatRate, f.currency);
-  const eff = effectiveStatus({ status, due_date: invoice.due_date, credited_invoice_id: invoice.credited_invoice_id });
-  const statusInfo = INVOICE_STATUS[eff];
+  // Utkastet mejlas av den dagliga körningen på fakturadatumet (migration 0046).
+  const scheduled = status === "draft" && invoice.send_on_issue_date === true;
+  const futureDate = !!f.issued_at && f.issued_at > todayISO();
 
   const periodInvalid = !!f.period_start && !!f.period_end && f.period_end < f.period_start;
   const missing = [
@@ -291,9 +292,17 @@ export function InvoiceEditor({
     const body = locked
       ? { notes: f.notes.trim() || null, email_to: f.email_to.trim() || null, ...extra }
       : { ...payload(), ...extra };
-    const { error } = await supabase.from("invoices").update(body).eq("id", invoice.id);
+    let query = supabase.from("invoices").update(body).eq("id", invoice.id);
+    // Ett schemalagt utkast kan ha mejlats medan sidan stod öppen — en skickad
+    // faktura får aldrig skrivas över härifrån.
+    if (!locked) query = query.eq("status", "draft");
+    const { data, error } = await query.select("id");
     if (error) {
       setError(error.message);
+      return false;
+    }
+    if (!data?.length) {
+      setError("Fakturan har redan skickats eller tagits bort, så ändringarna sparades inte. Ladda om sidan.");
       return false;
     }
     setDirty(false);
@@ -392,7 +401,7 @@ export function InvoiceEditor({
   function sendEmail() {
     const to = f.email_to.trim();
     if (!isValidEmail(to)) {
-      setError("Ange en giltig e-postadress under Fakturamottagare.");
+      setError("Ange en giltig e-postadress under Kund.");
       return;
     }
     if (status === "draft" && missing.length > 0) {
@@ -416,6 +425,29 @@ export function InvoiceEditor({
       if (!res.ok) throw new Error(body?.error ?? `Kunde inte skicka (${res.status}).`);
       setNotice(`${kind} ${invoice.number} mejlades till ${body.to}.`);
     });
+  }
+
+  // Mejlas automatiskt på fakturadatumet. Fakturan är kvar som utkast och går
+  // att ändra fram till dess.
+  function schedule() {
+    const to = f.email_to.trim();
+    if (!isValidEmail(to)) {
+      setError("Ange en giltig e-postadress under Kund.");
+      return;
+    }
+    if (missing.length > 0) {
+      setError(`Komplettera innan fakturan schemaläggs: ${missing.join(", ")}.`);
+      return;
+    }
+    run("schedule", async () => {
+      if (await save({ send_on_issue_date: true, scheduled_send_error: null })) {
+        setNotice(`${kind} ${invoice.number} mejlas till ${to} på morgonen den ${fmtDate(f.issued_at)}.`);
+      }
+    });
+  }
+
+  function unschedule() {
+    run("schedule", () => save({ send_on_issue_date: false }));
   }
 
   function registerPayment() {
@@ -543,39 +575,13 @@ export function InvoiceEditor({
   }
 
   function remove() {
+    if (!confirm(`Radera utkastet ${invoice.number}? Det går inte att ångra.`)) return;
     run("delete", async () => {
       const { error } = await supabase.from("invoices").delete().eq("id", invoice.id);
       if (error) throw new Error(error.message);
       router.push("/admin/invoices");
       router.refresh();
     });
-  }
-
-  function mailtoHref(): string {
-    const subject = `${kind} ${invoice.number} från ${company.name}`;
-    const body = [
-      `Hej${f.reference ? ` ${f.reference}` : ""},`,
-      "",
-      isCredit
-        ? `Här kommer kreditfaktura ${invoice.number}, som krediterar faktura ${original?.number ?? ""}.`
-        : `Här kommer faktura ${invoice.number} från ${company.name}.`,
-      "",
-      ...(isCredit
-        ? []
-        : [
-            `Att betala: ${fmtAmount(totals.toPay)} ${f.currency}`,
-            `Förfallodatum: ${invoice.due_date ?? dueDate}`,
-            `Bankgiro: ${formatBankgiro(settings.bankgiro)}`,
-            `OCR-nummer: ${invoice.ocr ?? ""}`,
-            "",
-          ]),
-      "Fakturan bifogas som PDF.",
-      "",
-      "Med vänliga hälsningar",
-      f.our_reference || company.name,
-      company.name,
-    ].join("\n");
-    return `mailto:${customer?.email ?? ""}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   }
 
   async function copyOcr() {
@@ -593,189 +599,183 @@ export function InvoiceEditor({
     "rounded-btn bg-white/5 hover:bg-white/10 border border-white/10 px-3 py-2 text-sm flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
   const bankgiroOk = isValidBankgiro(settings.bankgiro);
 
+  const primary =
+    "rounded-btn bg-teal-500 hover:bg-teal-400 text-fixed-white px-4 py-2 text-sm font-semibold disabled:opacity-50 transition-colors flex items-center gap-2";
+  const open = !isCredit && status !== "draft" && status !== "paid" && status !== "credited";
+  const menu: (MenuAction | false)[] = [
+    { label: "Ladda ner PDF", icon: <Download size={14} />, onSelect: download },
+    !isCredit && { label: "Duplicera till nästa period", icon: <Copy size={14} />, onSelect: duplicate },
+    status === "draft" &&
+      emailReady && {
+        label: "Markera som skickad utan e-post",
+        icon: <Send size={14} />,
+        onSelect: finalize,
+        disabled: missing.length > 0,
+      },
+    status === "paid" && { label: "Ångra betalning", icon: <Undo2 size={14} />, onSelect: undoPayment },
+    !isCredit &&
+      (open || status === "paid") && { label: "Kreditera", icon: <Ban size={14} />, onSelect: createCredit },
+    (status === "sent" || status === "overdue") && {
+      label: "Återställ till utkast",
+      icon: <RotateCcw size={14} />,
+      onSelect: revertToDraft,
+    },
+    status === "draft" && { label: "Radera utkast", icon: <Trash2 size={14} />, onSelect: remove, danger: true },
+  ];
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="glass rounded-card p-5">
-        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+    <div className="space-y-4">
+      <div className="glass relative z-20 rounded-card p-5">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0">
-            <div className="text-xs text-[var(--muted)] font-mono flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>
-                {kind} #{invoice.number}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-sm text-[var(--muted)]">
+                {kind} {invoice.number}
               </span>
-              {invoice.ocr && (
-                <button
-                  type="button"
-                  onClick={copyOcr}
-                  title="Kopiera OCR-numret"
-                  className="inline-flex items-center gap-1 hover:text-white"
-                >
-                  OCR {invoice.ocr} <Copy size={11} />
-                  {copied && <span className="text-teal-300 font-sans">Kopierat</span>}
-                </button>
-              )}
+              <InvoiceStatusChip invoice={invoice} />
             </div>
-            <h1 className="font-heading text-2xl font-bold tracking-tight mt-1 truncate">
-              {f.customer_name || kind}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-[var(--muted)]">
-              <Chip tone={statusInfo.tone}>{statusInfo.label}</Chip>
-              <span>Skapad {fmtDate(invoice.created_at)}</span>
-              {invoice.sent_at && <span>· Skickad {fmtDate(invoice.sent_at)}</span>}
-              {invoice.paid_at && <span>· Betald {fmtDate(invoice.paid_at)}</span>}
-              {status === "paid" && incomeBooked && (
-                <Link href="/admin/finance" className="hover:text-white underline-offset-2 hover:underline">
-                  · Bokförd som intäkt i Ekonomi
-                </Link>
-              )}
+            <h1 className="mt-1 truncate font-heading text-2xl font-bold tracking-tight">{f.customer_name || kind}</h1>
+            <div className="mt-1 text-sm text-[var(--muted)]">
+              <span className="font-mono text-white">
+                {fmtAmount(totals.toPay)} {f.currency}
+              </span>
+              {dueDate && ` · förfaller ${fmtDate(dueDate)}`}
+              {status !== "draft" && invoice.sent_at && ` · skickad ${fmtDate(invoice.sent_at)}`}
+              {invoice.paid_at && ` · betald ${fmtDate(invoice.paid_at)}`}
+              {status === "paid" && incomeBooked && " · bokförd som intäkt"}
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {!isCredit && (
-              <button onClick={duplicate} disabled={!!busy} className={btn} title="Ny faktura med samma rader, nästa period">
-                <Copy size={14} /> {busy === "duplicate" ? "Kopierar…" : "Duplicera"}
+
+          <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+            {(!locked || dirty) && (
+              <button onClick={() => run("save", () => save())} disabled={!!busy || !dirty} className={btn}>
+                <Save size={14} /> {busy === "save" ? "Sparar…" : dirty ? "Spara" : "Sparad"}
               </button>
             )}
             <button onClick={preview} disabled={!!busy} className={btn} title="Öppna PDF:en i en ny flik">
-              <Eye size={14} /> Förhandsgranska
+              <Eye size={14} /> Visa PDF
             </button>
-            <button onClick={download} disabled={!!busy} className={btn}>
-              <Download size={14} /> {busy === "download" ? "Skapar…" : "Ladda ner PDF"}
-            </button>
-            {(!locked || dirty) && (
+            {status === "draft" && emailReady && !scheduled && futureDate && (
+              <button onClick={sendEmail} disabled={!!busy || missing.length > 0} className={btn}>
+                <Mail size={14} /> {busy === "email" ? "Skickar…" : "Skicka nu"}
+              </button>
+            )}
+            {status !== "draft" && emailReady && (
               <button
-                onClick={() => run("save", () => save())}
+                onClick={sendEmail}
                 disabled={!!busy}
-                className="rounded-btn bg-teal-500 hover:bg-teal-400 text-fixed-white px-4 py-2 text-sm font-semibold disabled:opacity-50 transition-colors flex items-center gap-2"
+                title={`Mejla PDF:en till ${f.email_to || "—"}`}
+                className={btn}
               >
-                <Save size={14} /> {busy === "save" ? "Sparar…" : locked ? "Spara anteckningar" : "Spara"}
+                <Mail size={14} /> {busy === "email" ? "Skickar…" : "Mejla igen"}
+              </button>
+            )}
+            <ActionMenu actions={menu.filter((a): a is MenuAction => !!a)} disabled={!!busy} />
+            {status === "draft" &&
+              !scheduled &&
+              (!emailReady ? (
+                <button onClick={finalize} disabled={!!busy || missing.length > 0} className={primary}>
+                  <Send size={14} /> {busy === "finalize" ? "Slutför…" : "Markera som skickad"}
+                </button>
+              ) : futureDate ? (
+                <button onClick={schedule} disabled={!!busy || missing.length > 0} className={primary}>
+                  <CalendarClock size={14} />{" "}
+                  {busy === "schedule" ? "Schemalägger…" : `Schemalägg till ${fmtDate(f.issued_at)}`}
+                </button>
+              ) : (
+                <button onClick={sendEmail} disabled={!!busy || missing.length > 0} className={primary}>
+                  <Mail size={14} /> {busy === "email" ? "Skickar…" : "Skicka faktura"}
+                </button>
+              ))}
+            {scheduled && (
+              <button onClick={sendEmail} disabled={!!busy || missing.length > 0 || !emailReady} className={primary}>
+                <Mail size={14} /> {busy === "email" ? "Skickar…" : "Skicka nu"}
+              </button>
+            )}
+            {open && !payOpen && (
+              <button onClick={() => setPayOpen(true)} disabled={!!busy} className={primary}>
+                <CheckCircle2 size={14} /> Registrera betalning
               </button>
             )}
           </div>
         </div>
 
-        {/* Status-åtgärder */}
-        <div className="mt-4 pt-4 border-t border-white/5 flex flex-wrap items-center gap-2">
-          {status === "draft" && (
-            <>
-              <button
-                onClick={sendEmail}
-                disabled={!!busy || missing.length > 0 || !emailReady}
-                title={emailReady ? undefined : "E-postutskick är inte konfigurerade i Vercel än"}
-                className="rounded-btn bg-teal-500 hover:bg-teal-400 text-fixed-white px-4 py-2 text-sm font-semibold disabled:opacity-50 transition-colors flex items-center gap-2"
+        {open && payOpen && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/5 pt-4">
+            <span className="text-sm">Betald den</span>
+            <div className="w-40">
+              <DateInput value={payDate} onChange={setPayDate} ariaLabel="Betaldatum" />
+            </div>
+            {bankAccounts.length > 0 && (
+              <select
+                value={payBank}
+                onChange={(e) => setPayBank(e.target.value)}
+                aria-label="Bankkonto"
+                className="rounded-btn border border-white/10 bg-black/30 px-3 py-2 text-sm"
               >
-                <Mail size={14} /> {busy === "email" ? "Skickar…" : "Slutför och skicka med e-post"}
-              </button>
-              <button onClick={finalize} disabled={!!busy || missing.length > 0} className={btn}>
-                <Send size={14} /> {busy === "finalize" ? "Slutför…" : "Slutför utan e-post"}
-              </button>
-              <span className="text-xs text-[var(--muted)]">
-                {emailReady
-                  ? `Mejlas till ${f.email_to || "—"} med PDF:en bifogad och låses.`
-                  : `Låser ${kind.toLowerCase()}n. Ladda sedan ner PDF:en och skicka den till kunden.`}
-              </span>
-            </>
-          )}
-
-          {!isCredit && (status === "sent" || status === "overdue") && (
-            <>
-              {payOpen ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-btn border border-emerald-400/20 bg-emerald-400/5 p-2">
-                  <span className="text-xs text-emerald-200">Betald den</span>
-                  <div className="w-40">
-                    <DateInput value={payDate} onChange={setPayDate} ariaLabel="Betaldatum" />
-                  </div>
-                  {bankAccounts.length > 0 && (
-                    <select
-                      value={payBank}
-                      onChange={(e) => setPayBank(e.target.value)}
-                      aria-label="Bankkonto"
-                      className="rounded-btn bg-black/30 border border-white/10 px-3 py-2 text-sm"
-                    >
-                      <option value="">Bankkonto…</option>
-                      {bankAccounts.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <button
-                    onClick={registerPayment}
-                    disabled={!!busy || !payDate}
-                    className="rounded-btn bg-emerald-500 hover:bg-emerald-400 text-fixed-white px-3 py-2 text-sm font-semibold disabled:opacity-50"
-                  >
-                    {busy === "pay" ? "Sparar…" : "Spara betalning"}
-                  </button>
-                  <button onClick={() => setPayOpen(false)} className="rounded-btn px-2 py-2 text-[var(--muted)] hover:text-white">
-                    <X size={14} />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setPayOpen(true)}
-                  disabled={!!busy}
-                  className="rounded-btn bg-emerald-500 hover:bg-emerald-400 text-fixed-white px-4 py-2 text-sm font-semibold disabled:opacity-50 flex items-center gap-2"
-                >
-                  <CheckCircle2 size={14} /> Registrera betalning
-                </button>
-              )}
-            </>
-          )}
-
-          {status !== "draft" && (
-            <>
-              <button
-                onClick={sendEmail}
-                disabled={!!busy || !emailReady}
-                title={emailReady ? `Mejla PDF:en till ${f.email_to || "—"}` : "E-postutskick är inte konfigurerade i Vercel än"}
-                className={btn}
-              >
-                <Mail size={14} /> {busy === "email" ? "Skickar…" : "Skicka med e-post"}
-              </button>
-              <a
-                href={mailtoHref()}
-                className={`${btn} text-[var(--muted)]`}
-                title="Öppnar ditt e-postprogram — bifoga PDF:en själv"
-              >
-                E-postprogram
-              </a>
-            </>
-          )}
-
-          {status === "paid" && (
-            <button onClick={undoPayment} disabled={!!busy} className={btn}>
-              <Undo2 size={14} /> Ångra betalning
+                <option value="">Bankkonto…</option>
+                {bankAccounts.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button onClick={registerPayment} disabled={!!busy || !payDate} className={primary}>
+              {busy === "pay" ? "Sparar…" : "Spara betalning"}
             </button>
-          )}
-
-          {!isCredit && (status === "sent" || status === "overdue" || status === "paid") && (
-            <button onClick={createCredit} disabled={!!busy} className={btn}>
-              <Ban size={14} /> {busy === "credit" ? "Skapar…" : "Kreditera"}
+            <button
+              onClick={() => setPayOpen(false)}
+              className="rounded-btn px-3 py-2 text-sm text-[var(--muted)] hover:text-white"
+            >
+              Avbryt
             </button>
-          )}
-
-          {(status === "sent" || status === "overdue") && (
-            <button onClick={revertToDraft} disabled={!!busy} className={`${btn} text-[var(--muted)]`}>
-              <RotateCcw size={14} /> Återställ till utkast
-            </button>
-          )}
-
-          {status === "credited" && (
-            <span className="text-sm text-orange-200 flex flex-wrap items-center gap-1">
-              Krediterad av
-              {credits.map((c, i) => (
-                <span key={c.id}>
-                  <Link href={`/admin/invoices/${c.id}`} className="font-mono underline hover:text-white">
-                    {c.number}
-                  </Link>
-                  {i < credits.length - 1 ? "," : ""}
-                </span>
-              ))}
-            </span>
-          )}
-        </div>
+          </div>
+        )}
       </div>
+
+      {scheduled && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-teal-400/30 bg-teal-400/5 p-4 text-sm">
+          <CalendarClock size={16} className="shrink-0 text-teal-300" />
+          <span className="min-w-0 flex-1">
+            {(invoice.issued_at ?? "") > todayISO() ? (
+              <>
+                Mejlas automatiskt till <strong>{invoice.email_to || "—"}</strong> på morgonen den{" "}
+                <strong>{fmtDate(invoice.issued_at)}</strong> (ca kl. 07–08). Du kan ändra fakturan fram till dess.
+              </>
+            ) : (
+              <>
+                Mejlas automatiskt till <strong>{invoice.email_to || "—"}</strong> nästa morgon (ca kl. 07–08).
+              </>
+            )}
+          </span>
+          <button onClick={unschedule} disabled={!!busy} className={btn}>
+            <X size={14} /> Avbryt utskicket
+          </button>
+        </div>
+      )}
+      {status === "draft" && invoice.scheduled_send_error && (
+        <div className="flex items-start gap-2 rounded-xl border border-rose-400/30 bg-rose-400/5 p-4 text-sm text-rose-300">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span>
+            Det schemalagda utskicket misslyckades. Åtgärda felet och skicka eller schemalägg fakturan igen.
+            <span className="mt-0.5 block text-xs opacity-80">{invoice.scheduled_send_error}</span>
+          </span>
+        </div>
+      )}
+      {status === "credited" && (
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-orange-400/30 bg-orange-400/5 p-4 text-sm text-orange-200">
+          Krediterad av
+          {credits.map((c, i) => (
+            <span key={c.id}>
+              <Link href={`/admin/invoices/${c.id}`} className="font-mono underline hover:text-white">
+                {c.number}
+              </Link>
+              {i < credits.length - 1 ? "," : ""}
+            </span>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl border border-rose-400/30 bg-rose-400/5 p-3 text-sm text-rose-300">{error}</div>
@@ -788,15 +788,12 @@ export function InvoiceEditor({
       )}
 
       {locked && (
-        <div className="glass rounded-xl border border-white/10 p-4 text-sm text-[var(--muted)] flex items-start gap-2">
-          <Lock size={16} className="shrink-0 mt-0.5" />
-          <span>
-            {isCredit
-              ? "Kreditfakturan är skickad och låst."
-              : "Fakturan är skickad och låst. Korrigera genom att kreditera den och skapa en ny."}{" "}
-            Interna anteckningar och mottagaren för fakturamejlet kan fortfarande ändras.
-          </span>
-        </div>
+        <p className="flex items-center gap-2 px-1 text-xs text-[var(--muted)]">
+          <Lock size={13} className="shrink-0" />
+          {isCredit
+            ? "Kreditfakturan är skickad och låst."
+            : "Fakturan är skickad och låst. Kreditera den om något är fel."}
+        </p>
       )}
 
       {status === "draft" && missing.length > 0 && (
@@ -821,10 +818,10 @@ export function InvoiceEditor({
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid gap-4 lg:grid-cols-3">
         {/* Vänster kolumn */}
         <div className="lg:col-span-2 space-y-4">
-          <Card title="Fakturamottagare">
+          <Card title="Kund">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block sm:col-span-2">
                 <span className="text-xs text-[var(--muted)]">Kund</span>
@@ -895,7 +892,7 @@ export function InvoiceEditor({
             </div>
           </Card>
 
-          <Card title="Datum & villkor">
+          <Card title="Datum">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <DateField label="Fakturadatum *" value={f.issued_at} onChange={(v) => set("issued_at", v)} locked={locked} />
               {!isCredit && (
@@ -914,7 +911,7 @@ export function InvoiceEditor({
                   <div>
                     <span className="text-xs text-[var(--muted)]">Förfallodatum</span>
                     <div className="mt-1 rounded-btn border border-white/5 bg-black/10 px-3 py-2 text-sm font-mono">
-                      {dueDate || "—"}
+                      {fmtDate(dueDate)}
                     </div>
                   </div>
                 </>
@@ -939,7 +936,7 @@ export function InvoiceEditor({
           </Card>
 
           <Card
-            title="Fakturarader (exkl. moms)"
+            title="Rader (exkl. moms)"
             right={
               !locked && linkedOffer ? (
                 <div className="flex flex-wrap gap-1.5">
@@ -985,20 +982,102 @@ export function InvoiceEditor({
                 Bankgiro och OCR fungerar bara för betalningar i SEK.
               </p>
             )}
+            <label className="block">
+              <span className="text-xs text-[var(--muted)]">Text på fakturan (valfri)</span>
+              <textarea
+                {...bind("message")}
+                disabled={locked}
+                rows={2}
+                placeholder="Visas ovanför raderna, t.ex. vad fakturan avser."
+                className={`mt-1 ${input} resize-y`}
+              />
+            </label>
           </Card>
+        </div>
 
-          <Card title="Fakturatext">
-            <textarea
-              {...bind("message")}
-              disabled={locked}
-              rows={3}
-              placeholder="Visas på fakturan ovanför raderna, t.ex. vad fakturan avser."
-              className={`${input} resize-y`}
-            />
-          </Card>
+        {/* Höger kolumn */}
+        <div className="space-y-4">
+          <div className="glass rounded-card p-5">
+            <h2 className="font-heading text-sm font-semibold uppercase tracking-wider text-[var(--muted)] mb-3">
+              Summa
+            </h2>
+            <div className="space-y-1.5 text-sm">
+              <SumRow label="Netto exkl. moms" value={fmtAmount(totals.net)} unit={f.currency} />
+              <SumRow label={`Moms (${vatRate} %)`} value={fmtAmount(totals.vat)} unit={f.currency} />
+              {totals.rounding !== 0 && (
+                <SumRow label="Öresavrundning" value={fmtAmount(totals.rounding)} unit={f.currency} />
+              )}
+              <div className="border-t border-white/10 pt-2 mt-2 flex items-center justify-between gap-2">
+                <span className="font-semibold min-w-0">{isCredit ? "Krediterat belopp" : "Att betala"}</span>
+                <span className="font-mono text-lg font-semibold text-teal-200 whitespace-nowrap">
+                  {fmtAmount(totals.toPay)} {f.currency}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {!isCredit && (
+            <div className="glass rounded-card p-5 border-teal-400/20">
+              <h2 className="font-heading text-sm font-semibold uppercase tracking-wider text-teal-300 mb-3">
+                Betalning
+              </h2>
+              <dl className="space-y-2 text-sm">
+                <InfoRow label="Bankgiro">
+                  {settings.bankgiro ? (
+                    <span className="font-mono">{formatBankgiro(settings.bankgiro)}</span>
+                  ) : (
+                    <Link href="/admin/settings" className="text-amber-300 underline">
+                      Saknas — fyll i
+                    </Link>
+                  )}
+                </InfoRow>
+                {settings.bankgiro && !bankgiroOk && (
+                  <p className="text-[11px] text-amber-300">
+                    Bankgironumret ser inte ut att stämma (kontrollsiffra). Dubbelkolla under Inställningar.
+                  </p>
+                )}
+                <InfoRow label="OCR-nummer">
+                  {invoice.ocr ? (
+                    <button
+                      type="button"
+                      onClick={copyOcr}
+                      title="Kopiera OCR-numret"
+                      className="inline-flex items-center gap-1.5 font-mono hover:text-teal-300"
+                    >
+                      {copied ? "Kopierat" : invoice.ocr} <Copy size={11} />
+                    </button>
+                  ) : (
+                    "—"
+                  )}
+                </InfoRow>
+              </dl>
+            </div>
+          )}
+
+          {emailLog.length > 0 && (
+            <div className="glass rounded-card p-5">
+              <h2 className="font-heading text-sm font-semibold uppercase tracking-wider text-[var(--muted)] mb-3">
+                Utskick
+              </h2>
+              <ul className="space-y-2 text-xs">
+                {emailLog.map((e) => (
+                  <li key={e.id}>
+                    <div className={e.status === "sent" ? "text-teal-200" : "text-rose-300"}>
+                      {e.status === "sent" ? "Mejlad" : "Misslyckades"} · {e.to_email}
+                    </div>
+                    <div className="text-[var(--muted)]">
+                      {new Date(e.created_at).toLocaleString("sv-SE")}
+                      {e.automatic ? " · automatiskt" : ""}
+                    </div>
+                    {e.error && <div className="text-rose-300/80">{e.error}</div>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <Card title="Kopplingar">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-3">
               <label className="block">
                 <span className="text-xs text-[var(--muted)]">Avtal</span>
                 <select
@@ -1041,25 +1120,33 @@ export function InvoiceEditor({
             <p className="text-[10px] text-[var(--muted)]">
               Avtals- och offertnummer skrivs ut på fakturan under &quot;Avser&quot;.
             </p>
-            {(linkedAgreement || linkedOffer || plan) && (
-              <div className="flex flex-wrap gap-2">
-                {linkedAgreement && (
-                  <Link href={`/admin/templates/avtal/${linkedAgreement.id}`} className={linkChip}>
-                    Avtal {linkedAgreement.agreement_number ?? ""}
-                  </Link>
-                )}
-                {linkedOffer && (
-                  <Link href={`/admin/templates/offerter/${linkedOffer.id}`} className={linkChip}>
-                    Offert {linkedOffer.offer_number ?? ""}
-                  </Link>
-                )}
-                {plan && (
-                  <Link href="/admin/finance" className={linkChip} title="Skapad av återkommande fakturering">
-                    <Repeat size={11} /> {plan.description} · {frequencyInfo(plan.frequency).label.toLowerCase()}
-                  </Link>
-                )}
-              </div>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {invoice.customer_id && (
+                <Link href={customerEconomyHref(invoice.customer_id)} className={linkChip}>
+                  Kundens fakturor
+                </Link>
+              )}
+              {isCredit && original && (
+                <Link href={`/admin/invoices/${original.id}`} className={linkChip}>
+                  Krediterar {original.number}
+                </Link>
+              )}
+              {linkedAgreement && (
+                <Link href={`/admin/templates/avtal/${linkedAgreement.id}`} className={linkChip}>
+                  Avtal {linkedAgreement.agreement_number ?? ""}
+                </Link>
+              )}
+              {linkedOffer && (
+                <Link href={`/admin/templates/offerter/${linkedOffer.id}`} className={linkChip}>
+                  Offert {linkedOffer.offer_number ?? ""}
+                </Link>
+              )}
+              {plan && (
+                <Link href="/admin/invoices/recurring" className={linkChip} title="Skapad av återkommande fakturering">
+                  <Repeat size={11} /> {plan.description} · {frequencyInfo(plan.frequency).label.toLowerCase()}
+                </Link>
+              )}
+            </div>
           </Card>
 
           <Card title="Interna anteckningar">
@@ -1070,172 +1157,6 @@ export function InvoiceEditor({
               className={`${input} resize-y`}
             />
           </Card>
-
-          {status === "draft" && (
-            <div className="glass rounded-card p-5 border border-rose-500/20">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-heading text-sm font-semibold text-rose-300 flex items-center gap-2">
-                    <AlertTriangle size={14} /> Radera utkast
-                  </h2>
-                  <p className="text-xs text-[var(--muted)] mt-1">
-                    Bara utkast kan raderas. Skickade fakturor krediteras istället.
-                  </p>
-                </div>
-                {!confirmDelete ? (
-                  <button
-                    onClick={() => setConfirmDelete(true)}
-                    className="rounded-btn border border-rose-500/30 hover:bg-rose-500/10 text-rose-300 px-3 py-2 text-sm flex items-center gap-2"
-                  >
-                    <Trash2 size={14} /> Radera
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => setConfirmDelete(false)} className="rounded-btn px-3 py-2 text-xs text-[var(--muted)]">
-                      Avbryt
-                    </button>
-                    <button
-                      onClick={remove}
-                      disabled={!!busy}
-                      className="rounded-btn bg-rose-500 hover:bg-rose-400 text-fixed-white px-3 py-2 text-xs font-semibold disabled:opacity-50"
-                    >
-                      Bekräfta radering
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Höger kolumn */}
-        <div className="space-y-4">
-          <div className="glass rounded-card p-5">
-            <h2 className="font-heading text-sm font-semibold uppercase tracking-wider text-[var(--muted)] mb-3">
-              Summa
-            </h2>
-            <div className="space-y-1.5 text-sm">
-              <SumRow label="Netto exkl. moms" value={fmtAmount(totals.net)} unit={f.currency} />
-              <SumRow label={`Moms (${vatRate} %)`} value={fmtAmount(totals.vat)} unit={f.currency} />
-              {totals.rounding !== 0 && (
-                <SumRow label="Öresavrundning" value={fmtAmount(totals.rounding)} unit={f.currency} />
-              )}
-              <div className="border-t border-white/10 pt-2 mt-2 flex items-center justify-between gap-2">
-                <span className="font-semibold min-w-0">{isCredit ? "Krediterat belopp" : "Att betala"}</span>
-                <span className="font-mono text-lg font-semibold text-teal-200 whitespace-nowrap">
-                  {fmtAmount(totals.toPay)} {f.currency}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {!isCredit && (
-            <div className="glass rounded-card p-5 border-teal-400/20">
-              <h2 className="font-heading text-sm font-semibold uppercase tracking-wider text-teal-300 mb-3">
-                Betalningsinformation
-              </h2>
-              <dl className="space-y-2 text-sm">
-                <InfoRow label="Bankgiro">
-                  {settings.bankgiro ? (
-                    <span className="font-mono">{formatBankgiro(settings.bankgiro)}</span>
-                  ) : (
-                    <Link href="/admin/settings" className="text-amber-300 underline">
-                      Saknas — fyll i
-                    </Link>
-                  )}
-                </InfoRow>
-                {settings.bankgiro && !bankgiroOk && (
-                  <p className="text-[11px] text-amber-300">
-                    Bankgironumret ser inte ut att stämma (kontrollsiffra). Dubbelkolla under Inställningar.
-                  </p>
-                )}
-                <InfoRow label="OCR-nummer">
-                  <span className="font-mono">{invoice.ocr ?? "—"}</span>
-                </InfoRow>
-                <InfoRow label="Förfallodatum">
-                  <span className="font-mono">{dueDate || "—"}</span>
-                </InfoRow>
-              </dl>
-              <p className="text-[11px] text-[var(--muted)] mt-3">
-                OCR-numret byggs av fakturanumret plus längd- och kontrollsiffra och är unikt per faktura.
-              </p>
-            </div>
-          )}
-
-          {emailLog.length > 0 && (
-            <div className="glass rounded-card p-5">
-              <h2 className="font-heading text-sm font-semibold uppercase tracking-wider text-[var(--muted)] mb-3">
-                Utskick
-              </h2>
-              <ul className="space-y-2 text-xs">
-                {emailLog.map((e) => (
-                  <li key={e.id}>
-                    <div className={e.status === "sent" ? "text-teal-200" : "text-rose-300"}>
-                      {e.status === "sent" ? "Mejlad" : "Misslyckades"} · {e.to_email}
-                    </div>
-                    <div className="text-[var(--muted)]">
-                      {new Date(e.created_at).toLocaleString("sv-SE")}
-                      {e.automatic ? " · automatiskt" : ""}
-                    </div>
-                    {e.error && <div className="text-rose-300/80">{e.error}</div>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="glass rounded-card p-5">
-            <h2 className="font-heading text-sm font-semibold uppercase tracking-wider text-[var(--muted)] mb-3">
-              Kopplat
-            </h2>
-            <dl className="space-y-2 text-sm">
-              {isCredit && original && (
-                <InfoRow label="Krediterar">
-                  <Link href={`/admin/invoices/${original.id}`} className="font-mono text-teal-300 hover:underline">
-                    {original.number}
-                  </Link>
-                </InfoRow>
-              )}
-              {credits.length > 0 && (
-                <InfoRow label="Krediterad av">
-                  <span className="flex flex-wrap justify-end gap-x-2">
-                    {credits.map((c) => (
-                      <Link key={c.id} href={`/admin/invoices/${c.id}`} className="font-mono text-teal-300 hover:underline">
-                        {c.number}
-                      </Link>
-                    ))}
-                  </span>
-                </InfoRow>
-              )}
-              <InfoRow label="Kund">
-                {invoice.customer_id ? (
-                  <Link href={`/admin/invoices?customer=${invoice.customer_id}`} className="text-teal-300 hover:underline">
-                    Alla kundens fakturor
-                  </Link>
-                ) : (
-                  "—"
-                )}
-              </InfoRow>
-              <InfoRow label="Avtal">
-                {linkedAgreement ? (
-                  <Link href={`/admin/templates/avtal/${linkedAgreement.id}`} className="font-mono text-teal-300 hover:underline">
-                    {linkedAgreement.agreement_number ?? "Avtal"}
-                  </Link>
-                ) : (
-                  "—"
-                )}
-              </InfoRow>
-              <InfoRow label="Offert">
-                {f.offer_id && linkedOffer ? (
-                  <Link href={`/admin/templates/offerter/${linkedOffer.id}`} className="font-mono text-teal-300 hover:underline">
-                    {linkedOffer.offer_number ?? "Offert"}
-                  </Link>
-                ) : (
-                  "—"
-                )}
-              </InfoRow>
-            </dl>
-          </div>
         </div>
       </div>
     </div>

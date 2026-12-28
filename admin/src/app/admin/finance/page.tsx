@@ -1,35 +1,23 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { PageHeader } from "@/components/PageHeader";
-import { BookOpenCheck, ChevronRight, FolderArchive, Landmark, Repeat } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { FinanceStat, Section } from "@/components/FinanceBlocks";
+import { BANK_NAME } from "@/lib/bank-sync";
+import { type BankCashRow, buildCashflow } from "@/lib/cashflow";
 import { fmtDate } from "@/lib/date";
-import { fmtAmount, isOutstanding, todayISO } from "@/lib/invoice";
-import { NewPaymentButton, PaymentsTable } from "./PaymentsSection";
-import { NewRecurringButton, RecurringTable } from "./RecurringSection";
-import { NewRecurringIncomeButton, RecurringIncomeTable, type PlanInvoiceRef } from "./RecurringIncomeSection";
-import { materializeRecurring } from "@/lib/recurring-data";
+import { effectiveStatus, isOutstanding, todayISO } from "@/lib/invoice";
 import { type RecurringPlan, toMonthly } from "@/lib/recurring";
-import { NewInvoiceButton } from "../invoices/NewInvoiceButton";
-import { InvoiceStatusChip } from "../invoices/InvoiceStatusChip";
-import { NewExpenseButton, ExpensesTable } from "./ExpensesSection";
-import { NewIncomeButton, type Income } from "./IncomeSection";
-import { CustomerIncomeTable, type CustomerIncomeRow } from "./CustomerIncomeSection";
-import { FinanceStat, GroupHeading, Section } from "./FinanceBlocks";
-import { customerEconomyHref, economyByCustomer } from "@/lib/customer";
+import { materializeRecurring } from "@/lib/recurring-data";
 import {
   BankAccountsGrid,
   NewBankAccountButton,
   type BankAccount,
   type BankAccountWithBalance,
 } from "./BankAccountsSection";
+import { BankConnectionBar } from "./BankConnectionBar";
 import { CashflowChart } from "./CashflowChart";
-import { BankConnectionBar, type BankConnectionInfo } from "./BankConnectionBar";
-import { BankTransactionsTable, type BankTransaction } from "./BankTransactionsTable";
-import { enableBankingConfigured } from "@/lib/enable-banking";
-import { BANK_NAME } from "@/lib/bank-sync";
-import { type BankInvoiceMatch, type MatchInvoice, describeMatches } from "@/lib/bank-match";
-import { MATCH_COLUMNS } from "@/lib/bank-match-data";
-import { type BankCashRow, buildCashflow } from "@/lib/cashflow";
+import { FinanceHeader } from "./FinanceHeader";
+import { loadBank } from "./bank-data";
 
 export const dynamic = "force-dynamic";
 
@@ -40,118 +28,41 @@ const sumAmount = (rows: any[]) => rows.reduce((s: number, r: any) => s + Number
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const CASHFLOW_MONTHS = 12;
 
-const BANK_TX_COLUMNS = "id,bank_account_id,status,booking_date,amount,currency,counterparty,description,reference";
-
-/** Senaste banktransaktionerna, med kvitto om migration 0041 är körd (annars utan). */
-async function loadBankTransactions(supabase: Awaited<ReturnType<typeof createClient>>) {
-  const query = (columns: string) =>
-    supabase
-      .from("bank_transactions")
-      .select(columns)
-      .order("booking_date", { ascending: false, nullsFirst: true })
-      .order("created_at", { ascending: false })
-      .limit(100)
-      .returns<BankTransaction[]>();
-  const withReceipts = await query(`${BANK_TX_COLUMNS},receipt_path`);
-  if (!withReceipts.error) return { ...withReceipts, receipts: true };
-  return { ...(await query(BANK_TX_COLUMNS)), receipts: false };
-}
+type Todo = { text: string; amount?: number; href: string; urgent?: boolean };
 
 export default async function FinancePage() {
   const supabase = await createClient();
-  // Skapa income-rader och fakturautkast för passerade förfallodatum på
-  // återkommande intäkter innan datan hämtas, så tabellerna nedan visar dem.
+  // Fakturautkast för passerade perioder skapas innan datan hämtas.
   await materializeRecurring(supabase);
   // Första dagen i cashflow-diagrammets tidsfönster (samma 12 månader som CashflowChart).
   const now = new Date();
   const windowStart = new Date(now.getFullYear(), now.getMonth() - (CASHFLOW_MONTHS - 1), 1);
   const windowStartISO = `${windowStart.getFullYear()}-${String(windowStart.getMonth() + 1).padStart(2, "0")}-01`;
-  const [
-    expenses,
-    income,
-    invoices,
-    payments,
-    recurring,
-    recurringIncome,
-    profiles,
-    bankAccounts,
-    projects,
-    customers,
-    agreements,
-    bankConnections,
-    bankTransactions,
-    bankMatches,
-    bankCashTx,
-  ] = await Promise.all([
-    supabase.from("expenses").select("*").order("date", { ascending: false }),
-    supabase.from("income").select("*").order("date", { ascending: false }),
-    supabase.from("invoices").select("*").order("issued_at", { ascending: false }),
-    supabase
-      .from("payments")
-      .select("*, assignee:profiles!payments_assignee_id_fkey(id,display_name,email)")
-      .order("due_date", { ascending: true, nullsFirst: false }),
-    supabase
-      .from("recurring_payments")
-      .select("*, assignee:profiles!recurring_payments_assignee_id_fkey(id,display_name,email)")
-      .order("next_due_date", { ascending: true, nullsFirst: false }),
-    supabase
-      .from("recurring_income")
-      .select("*")
-      .order("next_due_date", { ascending: true, nullsFirst: false }),
-    supabase.from("profiles").select("id,display_name,email").order("display_name"),
+  const [bank, expenses, income, invoices, payments, recurring, plans, bankAccounts, bankCashTx] = await Promise.all([
+    loadBank(supabase),
+    supabase.from("expenses").select("amount_sek,status,date,bank_account_id"),
+    supabase.from("income").select("amount_sek,status,date,bank_account_id"),
+    supabase.from("invoices").select("amount_sek,status,due_date,credited_invoice_id"),
+    supabase.from("payments").select("amount_sek,status,due_date,paid_at,bank_account_id"),
+    supabase.from("recurring_payments").select("amount_sek,frequency").eq("active", true),
+    supabase.from("recurring_income").select("amount_sek,frequency").eq("active", true),
     supabase.from("bank_accounts").select("*").order("archived").order("name"),
-    supabase.from("projects").select("id,name").order("name"),
-    supabase.from("customers").select("id,name").order("name"),
-    supabase.from("agreements").select("id,agreement_number"),
-    supabase
-      .from("bank_connections")
-      .select("id,aspsp_name,status,valid_until,last_synced_at,last_error")
-      .in("status", ["active", "expired", "error"])
-      .order("created_at", { ascending: false }),
-    loadBankTransactions(supabase),
-    supabase.from("bank_invoice_matches").select(MATCH_COLUMNS),
     supabase
       .from("bank_transactions")
       .select("bank_account_id,booking_date,amount")
       .eq("status", "BOOK")
       .gte("booking_date", windowStartISO),
   ]);
-
   const expensesData = expenses.data ?? [];
   const incomeData = income.data ?? [];
-  const invoicesData = invoices.data ?? [];
   const paymentsData = payments.data ?? [];
-  const recurringData = recurring.data ?? [];
-  const recurringIncomeData = (recurringIncome.data ?? []) as RecurringPlan[];
-  const profileList = profiles.data ?? [];
   const bankList = (bankAccounts.data ?? []) as BankAccount[];
-  const projectList = (projects.data ?? []) as { id: string; name: string }[];
-  const customerList = (customers.data ?? []) as { id: string; name: string }[];
-  const agreementList = (agreements.data ?? []) as { id: string; agreement_number: string | null }[];
-  const invoiceNumber = new Map<string, string>(invoicesData.map((r: any) => [r.id, r.number]));
-  // Bankkopplingen visas när migrationen 0039 är körd och Enable Banking är konfigurerat.
-  const bankSyncEnabled = !bankConnections.error && enableBankingConfigured();
-  const connectionList = (bankConnections.data ?? []) as BankConnectionInfo[];
-  const connection = connectionList[0] ?? null;
-  const liveConnections = new Set(
-    connectionList.filter((c) => c.status === "active" || c.status === "expired").map((c) => c.id),
-  );
-  const bankTxList = bankTransactions.data ?? [];
-  // Avstämning inbetalning → faktura (migration 0040). Utan tabellen visas inga förslag.
-  const matchingEnabled = bankSyncEnabled && !bankMatches.error;
-  const matchList = (bankMatches.data ?? []) as BankInvoiceMatch[];
-  const txMatches = matchingEnabled
-    ? describeMatches(bankTxList, invoicesData as MatchInvoice[], matchList)
-    : {};
-  const suggestionCount = Object.values(txMatches).filter((m) => m.suggestions.length > 0).length;
-  const paidViaBank = new Set(matchList.filter((m) => m.status === "applied").map((m) => m.invoice_id));
+  const today = todayISO();
 
-  const monthlyEquivalent = (rows: any[]) =>
-    rows
-      .filter((r: any) => r.active)
-      .reduce((s: number, r: any) => s + toMonthly(r.amount_sek, r.frequency), 0);
-  const totalRecurringMonthly = monthlyEquivalent(recurringData);
-  const totalRecurringIncomeMonthly = monthlyEquivalent(recurringIncomeData);
+  const monthly = (rows: Pick<RecurringPlan, "amount_sek" | "frequency">[]) =>
+    Math.round(rows.reduce((s, r) => s + toMonthly(r.amount_sek, r.frequency), 0));
+  const monthlyIn = monthly(plans.data ?? []);
+  const monthlyOut = monthly(recurring.data ?? []);
 
   // Bank balances: starting balance + received income + reimbursed/paid expenses + paid payments
   const bankWithBalance: BankAccountWithBalance[] = bankList.map((b) => {
@@ -167,7 +78,7 @@ export default async function FinancePage() {
       .reduce((s: number, r: any) => s + Number(r.amount_sek || 0), 0);
     const outflow = expOut + payOut;
     const synced =
-      b.connection_id && liveConnections.has(b.connection_id) && b.synced_balance != null
+      b.connection_id && bank.liveConnections.has(b.connection_id) && b.synced_balance != null
         ? Number(b.synced_balance)
         : null;
     return {
@@ -191,44 +102,53 @@ export default async function FinancePage() {
         ? "Bankens saldo + portalens beräkning"
         : "Beräknat i portalen";
 
-  // Intäkter. Bekräftade = mottagna i år; betalda fakturor bokförs som
-  // mottagna intäkter (0036) och räknas därför med här. Ej bekräftade = allt
-  // som väntar på betalning: intäkter som ingen har markerat som mottagna och
-  // skickade fakturor som inte är betalda (de får en intäktsrad först när de betalas).
-  const today = todayISO();
-  const confirmedIncome = sumAmount(
-    incomeData.filter((r: any) => r.status === "received" && String(r.date ?? "").startsWith(today.slice(0, 4))),
-  );
-  const unconfirmedRows = incomeData.filter((r: any) => r.status !== "received");
-  const outstandingInvoices = invoicesData.filter((r: any) => isOutstanding(r));
-  const unconfirmedIncome = sumAmount(unconfirmedRows) + sumAmount(outstandingInvoices);
-  const overdueInvoices = sumAmount(
-    outstandingInvoices.filter((r: any) => r.status === "overdue" || (r.due_date && r.due_date < today)),
-  );
-  const unconfirmedHint =
-    [
-      unconfirmedRows.length ? plural(unconfirmedRows.length, "intäkt att bekräfta", "intäkter att bekräfta") : null,
-      outstandingInvoices.length ? plural(outstandingInvoices.length, "obetald faktura", "obetalda fakturor") : null,
-    ]
-      .filter(Boolean)
-      .join(" · ") || "Inget väntar på betalning";
+  // Att få in: skickade fakturor som inte är betalda, plus äldre intäktsrader
+  // utan faktura som ingen har bekräftat.
+  const outstanding = (invoices.data ?? []).filter((r) => isOutstanding(r));
+  const overdue = outstanding.filter((r) => effectiveStatus(r, today) === "overdue");
+  const pendingIncome = incomeData.filter((r) => r.status !== "received");
+  // Att betala: leverantörsfakturor och utlägg som inte är återbetalda.
+  const unpaid = paymentsData.filter((r) => r.status !== "paid");
+  const latePayments = unpaid.filter((r) => r.status === "overdue" || (r.due_date && r.due_date < today));
+  const unreimbursed = expensesData.filter((r) => r.status !== "reimbursed");
+  const hint = (parts: (string | null)[], empty: string) => parts.filter(Boolean).join(" · ") || empty;
 
-  const activePlans = recurringIncomeData.filter((r) => r.active);
-  const plansWithoutInvoice = activePlans.filter((r) => !r.create_invoices).length;
-  const planInvoices = invoicesData.filter((r: any) => r.recurring_income_id) as PlanInvoiceRef[];
-
-  const unreimbursed = sumAmount(expensesData.filter((r: any) => r.status !== "reimbursed"));
-
-  // Intäkter per kund: alla kunder med intäkter, fakturor eller återkommande planer.
-  const economy = economyByCustomer(
-    { income: incomeData, invoices: invoicesData, plans: recurringIncomeData },
-    today,
-  );
-  const customerIncomeRows: CustomerIncomeRow[] = customerList
-    .filter((c) => economy.has(c.id))
-    .map((c) => ({ ...economy.get(c.id)!, id: c.id, name: c.name }))
-    .sort((a, b) => a.name.localeCompare(b.name, "sv"));
-  const unassignedIncome = incomeData.filter((r: any) => !r.customer_id) as Income[];
+  const missingReceipts = bank.receipts
+    ? bank.transactions.filter((t) => Number(t.amount) < 0 && t.status === "BOOK" && !t.receipt_path).length
+    : 0;
+  const candidates: (Todo | 0)[] = [
+    overdue.length && {
+      text: plural(overdue.length, "kundfaktura har förfallit", "kundfakturor har förfallit"),
+      amount: sumAmount(overdue),
+      href: "/admin/invoices?status=overdue",
+      urgent: true,
+    },
+    latePayments.length && {
+      text: plural(latePayments.length, "leverantörsfaktura är försenad", "leverantörsfakturor är försenade"),
+      amount: sumAmount(latePayments),
+      href: "/admin/finance/costs",
+      urgent: true,
+    },
+    bank.suggestionCount && {
+      text: plural(bank.suggestionCount, "inbetalning kan höra till en faktura", "inbetalningar kan höra till fakturor"),
+      href: "/admin/finance/transactions?show=match",
+    },
+    unreimbursed.length && {
+      text: plural(unreimbursed.length, "utlägg att återbetala", "utlägg att återbetala"),
+      amount: sumAmount(unreimbursed),
+      href: "/admin/finance/costs",
+    },
+    missingReceipts && {
+      text: plural(missingReceipts, "köp saknar kvitto", "köp saknar kvitto"),
+      href: "/admin/finance/transactions?show=receipt",
+    },
+    pendingIncome.length && {
+      text: plural(pendingIncome.length, "intäkt utan faktura att bekräfta", "intäkter utan faktura att bekräfta"),
+      amount: sumAmount(pendingIncome),
+      href: "/admin/invoices/customers",
+    },
+  ];
+  const todos = candidates.filter((t): t is Todo => !!t);
 
   // Cashflow: bankens bokförda transaktioner för kopplade konton, portalens
   // poster (mottagna intäkter, återbetalda utlägg, betalda betalningar) för
@@ -277,255 +197,72 @@ export default async function FinancePage() {
 
   return (
     <>
-      <PageHeader
-        title="Ekonomi"
-        subtitle="Kassa, pengar in och pengar ut."
-        right={
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href="/admin/bookkeeping"
-              className="rounded-btn border border-white/10 hover:bg-white/5 px-3 py-2 text-sm font-medium flex items-center gap-2"
-            >
-              <BookOpenCheck size={16} />
-              Bokföring
-            </Link>
-            <Link
-              href="/admin/finance/files"
-              className="rounded-btn border border-white/10 hover:bg-white/5 px-3 py-2 text-sm font-medium flex items-center gap-2"
-            >
-              <FolderArchive size={16} />
-              Månadsarkiv
-            </Link>
-            <NewInvoiceButton customers={customerList} />
-          </div>
-        }
-      />
+      <FinanceHeader />
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 mb-8">
+      <div className="mb-6 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <FinanceStat label="Kassa" value={SEK(Math.round(totalCash))} color="teal" hint={cashHint} />
-        <FinanceStat label="Bekräftade intäkter" value={SEK(confirmedIncome)} color="green" hint="Mottaget i år" />
         <FinanceStat
-          label="Ej bekräftade intäkter"
-          value={SEK(unconfirmedIncome)}
-          color="amber"
-          hint={unconfirmedHint}
-          note={overdueInvoices > 0 ? { text: `${SEK(overdueInvoices)} har förfallit`, tone: "red" } : undefined}
+          label="Att få in"
+          value={SEK(sumAmount(outstanding) + sumAmount(pendingIncome))}
+          color="blue"
+          hint={hint(
+            [
+              outstanding.length ? plural(outstanding.length, "obetald faktura", "obetalda fakturor") : null,
+              pendingIncome.length ? `${pendingIncome.length} utan faktura` : null,
+            ],
+            "Allt är betalt",
+          )}
+          href="/admin/invoices?status=unpaid"
         />
         <FinanceStat
-          label="Återkommande intäkter / mån"
-          value={SEK(Math.round(totalRecurringIncomeMonthly))}
-          color="blue"
-          hint={activePlans.length ? plural(activePlans.length, "aktiv plan", "aktiva planer") : "Inga aktiva planer"}
-          note={
-            plansWithoutInvoice > 0
-              ? { text: `${plansWithoutInvoice} skapar ingen faktura`, tone: "amber" }
-              : undefined
-          }
+          label="Att betala"
+          value={SEK(sumAmount(unpaid) + sumAmount(unreimbursed))}
+          color="amber"
+          hint={hint(
+            [
+              unpaid.length ? plural(unpaid.length, "leverantörsfaktura", "leverantörsfakturor") : null,
+              unreimbursed.length ? `${unreimbursed.length} utlägg` : null,
+            ],
+            "Inget att betala",
+          )}
+          href="/admin/finance/costs"
+        />
+        <FinanceStat
+          label="Återkommande / mån"
+          value={SEK(monthlyIn)}
+          color="green"
+          hint={monthlyOut > 0 ? `Fasta kostnader ${SEK(monthlyOut)}` : "Från aktiva planer"}
+          href="/admin/invoices/recurring"
         />
       </div>
 
-      <Section title="Cashflow" hint={cashflowHint}>
-        <CashflowChart income={cashflow.income} expenses={cashflow.expenses} months={CASHFLOW_MONTHS} />
-      </Section>
-
-      <Section title="Bankkonton & kassa" right={<NewBankAccountButton variant="small" />}>
-        {bankSyncEnabled && <BankConnectionBar connection={connection} bankName={BANK_NAME} />}
-        <BankAccountsGrid accounts={bankWithBalance} canConnect={bankSyncEnabled} />
-      </Section>
-
-      {bankSyncEnabled && (bankTxList.length > 0 || connection?.status === "active") && (
-        <Section
-          title="Banktransaktioner"
-          right={
-            suggestionCount > 0 && (
-              <span className="text-xs text-teal-300">
-                {suggestionCount === 1
-                  ? "1 inbetalning kan vara en fakturabetalning"
-                  : `${suggestionCount} inbetalningar kan vara fakturabetalningar`}
-              </span>
-            )
-          }
-        >
-          <BankTransactionsTable
-            rows={bankTxList}
-            accounts={bankList.map((b) => ({ id: b.id, name: b.name, color: b.color }))}
-            matches={txMatches}
-            receipts={bankTransactions.receipts}
-          />
+      {todos.length > 0 && (
+        <Section title="Att göra">
+          <ul className="divide-y divide-white/5">
+            {todos.map((t) => (
+              <li key={t.text}>
+                <Link
+                  href={t.href}
+                  className="flex items-center gap-3 px-5 py-3 text-sm transition-colors hover:bg-white/[0.04]"
+                >
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${t.urgent ? "bg-rose-400" : "bg-amber-400"}`} />
+                  <span className="min-w-0 flex-1">{t.text}</span>
+                  {t.amount != null && <span className="font-mono text-[var(--muted)]">{SEK(t.amount)}</span>}
+                  <ChevronRight size={16} className="shrink-0 text-[var(--muted)]" />
+                </Link>
+              </li>
+            ))}
+          </ul>
         </Section>
       )}
 
-      <GroupHeading>Pengar in</GroupHeading>
-
-      <Section
-        title="Fakturor"
-        right={
-          <Link href="/admin/invoices" className="text-xs text-teal-300 hover:text-teal-200 flex items-center gap-1">
-            Alla fakturor <ChevronRight size={14} />
-          </Link>
-        }
-      >
-        <table className="w-full text-sm min-w-[540px]">
-          <thead className="bg-white/[0.03] text-left text-[var(--muted)] text-xs uppercase tracking-wider">
-            <tr>
-              <th className="p-3">Fakturanummer</th>
-              <th className="p-3">Kund</th>
-              <th className="p-3">Utfärdad</th>
-              <th className="p-3">Förfaller</th>
-              <th className="p-3">Belopp</th>
-              <th className="p-3">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/5">
-            {invoicesData.slice(0, 10).map((r: any) => (
-              <tr key={r.id} className="hover:bg-white/[0.04] transition-colors">
-                <td className="p-3 font-mono">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Link href={`/admin/invoices/${r.id}`} className="hover:text-teal-300">
-                      {r.number}
-                    </Link>
-                    {r.recurring_income_id && (
-                      <span title="Skapad av återkommande fakturering" className="text-[var(--muted)]">
-                        <Repeat size={12} />
-                      </span>
-                    )}
-                  </span>
-                </td>
-                <td className="p-3 text-[var(--muted)]">
-                  {r.customer_id ? (
-                    <Link href={customerEconomyHref(r.customer_id)} className="hover:text-teal-300">
-                      {r.customer_name ?? customerList.find((c) => c.id === r.customer_id)?.name ?? "Kund"}
-                    </Link>
-                  ) : (
-                    r.customer_name ?? "—"
-                  )}
-                </td>
-                <td className="p-3 text-[var(--muted)]">{fmtDate(r.issued_at)}</td>
-                <td className="p-3 text-[var(--muted)]">{r.credited_invoice_id ? "—" : fmtDate(r.due_date)}</td>
-                <td className="p-3 font-mono">
-                  {fmtAmount(r.amount_sek)} {r.currency ?? "SEK"}
-                </td>
-                <td className="p-3">
-                  <span className="inline-flex items-center gap-1.5">
-                    <InvoiceStatusChip invoice={r} />
-                    {r.status === "paid" && paidViaBank.has(r.id) && (
-                      <span title="Betald — kopplad till en inbetalning från banken" className="text-teal-300">
-                        <Landmark size={13} />
-                      </span>
-                    )}
-                  </span>
-                </td>
-              </tr>
-            ))}
-            {!invoicesData.length && (
-              <tr>
-                <td colSpan={6} className="p-8 text-center text-sm text-[var(--muted)]">
-                  Inga fakturor än.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+      <Section title="Kassaflöde" hint={cashflowHint}>
+        <CashflowChart income={cashflow.income} expenses={cashflow.expenses} months={CASHFLOW_MONTHS} />
       </Section>
 
-      <Section
-        title="Återkommande intäkter & fakturering"
-        hint="Prenumerationer och avtal. Med Fakturera automatiskt blir varje period en riktig faktura med OCR-nummer."
-        right={
-          <>
-            <span className="text-xs text-[var(--muted)] font-mono">
-              {SEK(Math.round(totalRecurringIncomeMonthly))}/mån
-            </span>
-            <NewRecurringIncomeButton label="Ny plan" variant="small" />
-          </>
-        }
-      >
-        <RecurringIncomeTable
-          rows={recurringIncomeData}
-          customers={customerList}
-          agreements={agreementList}
-          invoices={planInvoices}
-        />
-      </Section>
-
-      <Section
-        title="Intäkter per kund"
-        hint="Öppna en kund för fakturor, betalt och obetalt, planer och intäkter. Betalda fakturor bokförs som intäkter automatiskt."
-        right={
-          <NewIncomeButton customers={customerList} projects={projectList} bankAccounts={bankList} variant="small" />
-        }
-      >
-        <CustomerIncomeTable
-          rows={customerIncomeRows}
-          unassigned={unassignedIncome}
-          unassignedEconomy={economy.get(null) ?? null}
-          customers={customerList}
-          projects={projectList}
-          bankAccounts={bankList}
-          invoiceNumbers={Object.fromEntries(invoiceNumber)}
-        />
-      </Section>
-
-      <GroupHeading>Pengar ut</GroupHeading>
-
-      <Section
-        title="Betalningar"
-        hint="Räkningar och fakturor som företaget ska betala."
-        right={
-          <NewPaymentButton profiles={profileList} projects={projectList} bankAccounts={bankList} variant="small" />
-        }
-      >
-        <PaymentsTable
-          rows={paymentsData as any}
-          profiles={profileList}
-          projects={projectList}
-          bankAccounts={bankList}
-        />
-      </Section>
-
-      <Section
-        title="Återkommande betalningar"
-        hint="Prenumerationer och andra fasta kostnader."
-        right={
-          <>
-            <span className="text-xs text-[var(--muted)] font-mono">{SEK(Math.round(totalRecurringMonthly))}/mån</span>
-            <NewRecurringButton
-              profiles={profileList}
-              projects={projectList}
-              bankAccounts={bankList}
-              label="Ny återkommande"
-              variant="small"
-            />
-          </>
-        }
-      >
-        <RecurringTable
-          rows={recurringData as any}
-          profiles={profileList}
-          projects={projectList}
-          bankAccounts={bankList}
-        />
-      </Section>
-
-      <Section
-        title="Utlägg"
-        hint="Köp som någon i teamet har betalat själv och ska få tillbaka."
-        right={
-          <>
-            {unreimbursed > 0 && (
-              <span className="text-xs text-[var(--muted)]">
-                Ej återbetalt <span className="font-mono text-rose-300">{SEK(unreimbursed)}</span>
-              </span>
-            )}
-            <NewExpenseButton projects={projectList} bankAccounts={bankList} variant="small" />
-          </>
-        }
-      >
-        <ExpensesTable
-          rows={expensesData as any}
-          projects={projectList}
-          bankAccounts={bankList}
-        />
+      <Section title="Bankkonton" right={<NewBankAccountButton variant="small" />}>
+        {bank.enabled && <BankConnectionBar connection={bank.connection} bankName={BANK_NAME} />}
+        <BankAccountsGrid accounts={bankWithBalance} canConnect={bank.enabled} />
       </Section>
     </>
   );

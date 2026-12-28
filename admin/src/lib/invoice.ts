@@ -6,6 +6,7 @@
 // supabase/migrations/0034_invoice_system.sql). invoiceOcr() nedan är samma
 // algoritm som public.invoice_ocr och används för förhandsvisning/kontroll.
 
+import { fmtDate } from "./date";
 import { type OfferItem, clampPct, itemsOrFallback, normalizeItems } from "./offer-items";
 
 export type InvoiceLine = {
@@ -64,6 +65,8 @@ export type InvoiceRecord = {
   credited_invoice_id: string | null;
   email_to?: string | null; // migration 0038
   emailed_at?: string | null; // migration 0038
+  send_on_issue_date?: boolean; // migration 0046
+  scheduled_send_error?: string | null; // migration 0046
   sent_at: string | null;
   paid_at: string | null;
   created_at: string;
@@ -433,4 +436,44 @@ export function missingForSend(
   if (!settings.vatNumber) missing.push("Vårt momsregistreringsnummer (Inställningar)");
   if (!isCredit && !bankgiroDigits(settings.bankgiro)) missing.push("Vårt bankgironummer (Inställningar)");
   return missing;
+}
+
+// ---------- Visning ----------
+
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+const days = (n: number) => `${n} ${n === 1 ? "dag" : "dagar"}`;
+
+export type InvoiceHint = { text: string; tone: "muted" | "green" | "amber" | "red" };
+
+// Raden under statusen: vad som händer härnäst med fakturan — när den mejlas,
+// hur långt det är till förfallodagen eller när den betalades.
+export function invoiceHint(
+  inv: {
+    status: string | null;
+    issued_at?: string | null;
+    due_date: string | null;
+    paid_at?: string | null;
+    credited_invoice_id?: string | null;
+    send_on_issue_date?: boolean | null;
+    scheduled_send_error?: string | null;
+  },
+  today: string = todayISO(),
+): InvoiceHint | null {
+  if (inv.status === "draft") {
+    if (inv.scheduled_send_error) return { text: "Utskicket misslyckades", tone: "red" };
+    if (!inv.send_on_issue_date) return null;
+    return inv.issued_at && inv.issued_at > today
+      ? { text: `Mejlas ${fmtDate(inv.issued_at)}`, tone: "green" }
+      : { text: "Mejlas vid nästa körning", tone: "green" };
+  }
+  if (inv.credited_invoice_id) return null;
+  if (inv.status === "paid") return inv.paid_at ? { text: `Betald ${fmtDate(inv.paid_at)}`, tone: "muted" } : null;
+  if (!isOutstanding(inv) || !inv.due_date) return null;
+  const left = daysBetween(today, inv.due_date);
+  if (left < 0) return { text: `${days(-left)} försenad`, tone: "red" };
+  if (left === 0) return { text: "Förfaller i dag", tone: "amber" };
+  return { text: `Förfaller om ${days(left)}`, tone: left <= 3 ? "amber" : "muted" };
 }

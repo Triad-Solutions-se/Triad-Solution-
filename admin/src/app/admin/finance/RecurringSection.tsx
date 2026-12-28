@@ -345,7 +345,7 @@ export function RecurringTable({
   return (
     <>
       <table className="w-full text-sm min-w-[640px]">
-        <thead className="bg-white/[0.03] text-left text-[var(--muted)] text-xs uppercase tracking-wider">
+        <thead className="bg-white/[0.03] text-left text-[var(--muted)] text-xs [&_th]:font-medium">
           <tr>
             <th className="p-3">Beskrivning</th>
             <th className="p-3">Tilldelad</th>

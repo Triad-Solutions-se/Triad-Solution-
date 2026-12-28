@@ -1,14 +1,15 @@
 "use client";
+// Intäktsrader utan faktura (public.income) — lagda av äldre planer. Nya
+// intäkter kommer från betalda fakturor och banken, så raderna går bara att
+// bekräfta, ändra och ta bort.
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { TrendingUp } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { DateInput } from "@/components/DateInput";
 import { Chip } from "@/components/Chip";
 import { fmtDate } from "@/lib/date";
-import { NEW_BUTTON_CLS, type NewButtonVariant } from "./button-styles";
 
 type ProjectOpt = { id: string; name: string };
 type CustomerOpt = { id: string; name: string };
@@ -276,42 +277,6 @@ function IncomeFormModal({
   );
 }
 
-export function NewIncomeButton({
-  customers,
-  projects,
-  bankAccounts,
-  customerId,
-  label = "Ny intäkt",
-  variant = "secondary",
-}: {
-  customers: CustomerOpt[];
-  projects: ProjectOpt[];
-  bankAccounts: BankOpt[];
-  customerId?: string;
-  label?: string;
-  variant?: NewButtonVariant;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button onClick={() => setOpen(true)} className={NEW_BUTTON_CLS[variant]}>
-        <TrendingUp size={variant === "small" ? 12 : 16} />
-        {label}
-      </button>
-      {open && (
-        <IncomeFormModal
-          open={open}
-          onClose={() => setOpen(false)}
-          customers={customers}
-          projects={projects}
-          bankAccounts={bankAccounts}
-          defaultCustomerId={customerId}
-        />
-      )}
-    </>
-  );
-}
-
 export function IncomeTable({
   rows,
   customers,
@@ -352,7 +317,7 @@ export function IncomeTable({
   return (
     <>
       <table className="w-full text-sm min-w-[540px]">
-        <thead className="bg-white/[0.03] text-left text-[var(--muted)] text-xs uppercase tracking-wider">
+        <thead className="bg-white/[0.03] text-left text-[var(--muted)] text-xs [&_th]:font-medium">
           <tr>
             <th className="p-3">Beskrivning</th>
             {showCustomer && <th className="p-3">Kund</th>}

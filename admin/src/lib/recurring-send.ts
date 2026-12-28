@@ -19,7 +19,11 @@ export type AutoSendResult = {
   error?: string;
 };
 
-export async function runRecurringBilling(supabase: SupabaseClient): Promise<{
+// skip: utkast som har ett eget schemalagt utskick (scheduled-send.ts).
+export async function runRecurringBilling(
+  supabase: SupabaseClient,
+  skip: Set<string> = new Set(),
+): Promise<{
   invoicesCreated: number;
   results: AutoSendResult[];
   error?: string;
@@ -53,7 +57,7 @@ export async function runRecurringBilling(supabase: SupabaseClient): Promise<{
 
   const results: AutoSendResult[] = [];
   for (const d of drafts ?? []) {
-    if (attempted.has(d.id)) continue;
+    if (attempted.has(d.id) || skip.has(d.id)) continue;
     const planId = d.recurring_income_id as string;
     const sent = await sendInvoiceEmail(supabase, d.id, {
       to: d.email_to || planEmail.get(planId) || null,
