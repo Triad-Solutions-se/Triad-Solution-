@@ -10,6 +10,7 @@ import { ProjectFilesManager, type ProjectFile } from "./ProjectFilesManager";
 import { ProjectTimeline, type TimelineTask } from "./ProjectTimeline";
 import { ProjectTaskList, type ProjectTask } from "./ProjectTaskList";
 import { ProjectRepoHealth } from "./ProjectRepoHealth";
+import { ProjectActions } from "./ProjectActions";
 import { ProjectTimerButton, ProjectTimeLog, type TimeEntry } from "./ProjectTimer";
 
 export const dynamic = "force-dynamic";
@@ -22,11 +23,11 @@ export default async function ProjectDashboardPage({
   const { id } = await params;
   const supabase = await createClient();
 
-  const [projectRes, tasksRes, filesRes, profilesRes, customersRes, timeRes] = await Promise.all([
+  const [projectRes, tasksRes, filesRes, profilesRes, customersRes, timeRes, leadsRes] = await Promise.all([
     supabase
       .from("projects")
       .select(
-        "id,name,status,priority,summary,start_date,end_date,owner_id,customer_id,contact_name,contact_email,contact_phone,external_url,github_owner,github_repo," +
+        "id,name,status,archived_at,priority,summary,start_date,end_date,owner_id,customer_id,contact_name,contact_email,contact_phone,external_url,github_owner,github_repo," +
           "owner:profiles(id,display_name,email)," +
           "customer:customers(id,name,contact_person,email,phone,website)",
       )
@@ -52,6 +53,7 @@ export default async function ProjectDashboardPage({
       .select("id,profile_id,started_at,ended_at")
       .eq("project_id", id)
       .order("started_at", { ascending: false }),
+    supabase.from("leads").select("id", { count: "exact", head: true }).eq("project_id", id),
   ]);
 
   const project = projectRes.data as any;
@@ -109,19 +111,29 @@ export default async function ProjectDashboardPage({
 
   return (
     <>
-      <div className="mb-4 flex items-center gap-3 text-sm">
+      <div className="mb-4 flex items-center justify-between gap-3 text-sm">
         <Link
-          href="/admin/projects"
+          href={project.archived_at ? "/admin/projects?tab=archived" : "/admin/projects"}
           className="text-[var(--muted)] hover:text-white inline-flex items-center gap-1.5"
         >
           <ArrowLeft size={14} />
-          Alla projekt
+          {project.archived_at ? "Arkiv" : "Alla projekt"}
         </Link>
+        <ProjectActions
+          project={{ id: project.id, name: project.name, archived_at: project.archived_at }}
+          counts={{
+            tasks: total,
+            files: files.length,
+            leads: leadsRes.count ?? 0,
+            timeEntries: timeEntries.length,
+          }}
+        />
       </div>
 
       <header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2 mb-2 flex-wrap">
+            {project.archived_at && <Chip tone="orange">Arkiverat</Chip>}
             <Chip tone={statusTone(project.status)}>{statusLabel(project.status)}</Chip>
             {project.priority && (
               <Chip
@@ -146,7 +158,7 @@ export default async function ProjectDashboardPage({
           )}
         </div>
         <div className="flex shrink-0 gap-2">
-          <ProjectTimerButton project={{ id: project.id, name: project.name }} />
+          <ProjectTimerButton project={{ id: project.id, name: project.name }} archived={!!project.archived_at} />
           <Link
             href={`/admin/projects/${project.id}/leads`}
             className="inline-flex items-center gap-2 rounded-btn bg-teal-500 hover:bg-teal-400 text-fixed-white px-4 py-2 text-sm font-semibold transition-colors shadow-sm shadow-teal-500/20"

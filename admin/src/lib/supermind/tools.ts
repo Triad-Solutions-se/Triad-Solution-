@@ -7,6 +7,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type Anthropic from "@anthropic-ai/sdk";
 import { getRepoScan } from "@/lib/github";
 import { effectiveStatus, isOutstanding } from "@/lib/invoice";
+import { activeProjectTasksFilter } from "@/lib/projects";
 import { summarizeProjectState } from "./models";
 
 // Statisk lista (stabil ordning) så att prompt-cachen håller — ändra inte
@@ -211,6 +212,7 @@ async function listProjects(supabase: SupabaseClient, status?: string): Promise<
     .select(
       "id,name,status,priority,start_date,end_date,github_owner,github_repo,customer:customers(name,status)",
     )
+    .is("archived_at", null)
     .order("priority", { ascending: false });
   if (status) q = q.eq("status", status);
   const { data, error } = await q;
@@ -306,6 +308,7 @@ async function listTasks(
     .order("due_at", { ascending: true, nullsFirst: false });
   if (input.status) q = q.eq("status", input.status as string);
   if (input.project_id) q = q.eq("project_id", input.project_id as string);
+  else q = q.or(await activeProjectTasksFilter(supabase));
   if (input.assignee_id) q = q.contains("assignee_ids", [input.assignee_id as string]);
   const { data, error } = await q;
   if (error) return { ok: false, error: error.message };

@@ -124,6 +124,7 @@ function ProjectPicker({
         supabase
           .from("projects")
           .select("id,name,customer:customers(name)")
+          .is("archived_at", null)
           .not("status", "in", "(idea,done,canceled)")
           .order("name"),
         userId

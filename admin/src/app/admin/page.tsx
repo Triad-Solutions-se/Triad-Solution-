@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { activeProjectTasksFilter } from "@/lib/projects";
 import { fmtDate, fmtDateTime } from "@/lib/date";
 import {
   WORK_BLOCK_FIELDS,
@@ -59,23 +60,26 @@ export default async function OverviewPage() {
   const today = stockholmNow().date;
   const monday = mondayOf(today);
 
+  const activeTasks = await activeProjectTasksFilter(supabase);
   const taskFields =
     "id,title,description,status,priority,start_at,due_at,assignee_ids,project:projects(id,name)";
   const [openTasksData, tasksMine, projects, meetings, customers, profilesData, workBlocks, timeSummary] = await Promise.all([
     supabase
       .from("tasks")
       .select("assignee_ids", { count: "exact" })
+      .or(activeTasks)
       .neq("status", "done"),
     user
       ? supabase
           .from("tasks")
           .select(taskFields, { count: "exact" })
+          .or(activeTasks)
           .contains("assignee_ids", [user.id])
           .neq("status", "done")
           .order("due_at", { ascending: true, nullsFirst: false })
           .limit(10)
       : Promise.resolve({ data: [], count: 0 } as any),
-    supabase.from("projects").select("id,name,status,priority", { count: "exact" }).limit(6),
+    supabase.from("projects").select("id,name,status,priority", { count: "exact" }).is("archived_at", null).limit(6),
     supabase
       .from("meetings")
       .select("id,name,date:date_time,type", { count: "exact" })

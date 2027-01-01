@@ -16,7 +16,14 @@ export type TimeEntry = {
 type Profile = { id: string; display_name: string | null; email: string | null };
 
 // Header button: start the timer on this project, or stop it while it runs here.
-export function ProjectTimerButton({ project }: { project: { id: string; name: string } }) {
+// An archived project can only be stopped, not started.
+export function ProjectTimerButton({
+  project,
+  archived,
+}: {
+  project: { id: string; name: string };
+  archived: boolean;
+}) {
   const { ready, running, busy, start, stop } = useTimer();
   const here = running?.project_id === project.id;
   const now = useNow(here);
@@ -35,6 +42,8 @@ export function ProjectTimerButton({ project }: { project: { id: string; name: s
       </button>
     );
   }
+
+  if (archived) return null;
 
   return (
     <button
