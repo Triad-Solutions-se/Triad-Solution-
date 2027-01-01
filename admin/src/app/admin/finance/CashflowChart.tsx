@@ -83,6 +83,10 @@ export function CashflowChart({
     return yZero - value * scalePos;
   }
 
+  // Tooltip geometry (SVG units)
+  const tipW = 132;
+  const tipH = 74;
+
   // Net line
   const netPath = buckets
     .map((b, i) => {
@@ -168,6 +172,65 @@ export function CashflowChart({
             const cx = padL + slot * (i + 0.5);
             const y = yFor(b.net);
             return <circle key={b.key + "-d"} cx={cx} cy={y} r="2.5" fill="rgb(125 211 252)" />;
+          })}
+          {/* Hover/focus layer: the whole month column is the target, so small bars are easy to hit.
+              Drawn last so the tooltip sits on top of the bars and the net line. */}
+          {buckets.map((b, i) => {
+            const x = padL + slot * i;
+            const right = x + slot + 4;
+            const tipX = right + tipW <= W ? right : x - 4 - tipW;
+            const rows = [
+              { label: "In", value: b.income, tone: "text-emerald-300" },
+              { label: "Ut", value: b.expense, tone: "text-rose-300" },
+              { label: "Netto", value: b.net, tone: "text-sky-300" },
+            ];
+            const title = bucketLabel(b.date, true);
+            return (
+              <g
+                key={b.key + "-tip"}
+                className="group outline-none"
+                tabIndex={0}
+                role="img"
+                aria-label={`${title}: ${rows.map((r) => `${r.label} ${SEK(r.value)}`).join(", ")}`}
+              >
+                <rect
+                  x={x}
+                  y={padT - 8}
+                  width={slot}
+                  height={H - padT}
+                  rx="4"
+                  className="fill-white/0 group-hover:fill-white/[0.05] group-focus-visible:fill-white/[0.05]"
+                />
+                <g className="pointer-events-none invisible group-hover:visible group-focus-visible:visible">
+                  <rect
+                    x={tipX}
+                    y={padT}
+                    width={tipW}
+                    height={tipH}
+                    rx="6"
+                    className="fill-[var(--surface-hi)] stroke-white/[0.15]"
+                  />
+                  <text x={tipX + 10} y={padT + 17} fontSize="11" fontWeight="600" className="fill-white">
+                    {title}
+                  </text>
+                  {rows.map((r, j) => (
+                    <g key={r.label} fontSize="11">
+                      <text x={tipX + 10} y={padT + 34 + j * 15} className="fill-white/60">
+                        {r.label}
+                      </text>
+                      <text
+                        x={tipX + tipW - 10}
+                        y={padT + 34 + j * 15}
+                        textAnchor="end"
+                        className={`fill-current font-mono ${r.tone}`}
+                      >
+                        {SEK(r.value)}
+                      </text>
+                    </g>
+                  ))}
+                </g>
+              </g>
+            );
           })}
         </svg>
       </div>
